@@ -1,6 +1,8 @@
 import React, { useState, useMemo } from 'react';
 import { Chess, Square } from 'chess.js';
-import { ChessPieceSvg } from './ChessPieceSvg';
+import { ChessPieceSvg, PieceSetId } from './ChessPieceSvg';
+
+export type BoardThemeId = 'green' | 'wood' | 'slate' | 'royal';
 
 export interface BoardArrow {
   from: string;
@@ -15,6 +17,10 @@ interface ChessBoardProps {
   allowedColor?: 'w' | 'b' | 'both';
   lastMove?: { from: string; to: string } | null;
   arrows?: BoardArrow[];
+  pieceSet?: PieceSetId;
+  boardTheme?: BoardThemeId;
+  customLegalMoves?: (fromSq: string) => { to: string; captured: boolean }[];
+  customInCheck?: boolean;
   onMove?: (from: string, to: string, promotion?: string) => boolean | void;
 }
 
@@ -36,6 +42,10 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
   allowedColor = 'both',
   lastMove = null,
   arrows = [],
+  pieceSet = 'classic',
+  boardTheme = 'green',
+  customLegalMoves,
+  customInCheck,
   onMove
 }) => {
   const [selectedSq, setSelectedSq] = useState<string | null>(null);
@@ -52,16 +62,23 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
 
   const legalTargets = useMemo(() => {
     if (!selectedSq || !interactive) return new Map<string, boolean>();
-    const moves = chess.moves({ square: selectedSq as Square, verbose: true });
     const map = new Map<string, boolean>();
+    if (customLegalMoves) {
+      for (const m of customLegalMoves(selectedSq)) {
+        map.set(m.to, m.captured);
+      }
+      return map;
+    }
+    const moves = chess.moves({ square: selectedSq as Square, verbose: true });
     for (const m of moves) {
       map.set(m.to, Boolean(m.captured));
     }
     return map;
-  }, [chess, selectedSq, interactive]);
+  }, [chess, selectedSq, interactive, customLegalMoves]);
 
   const checkSquare = useMemo(() => {
-    if (!chess.inCheck()) return null;
+    const inCheck = customInCheck !== undefined ? customInCheck : chess.inCheck();
+    if (!inCheck) return null;
     const turn = chess.turn();
     const board = chess.board();
     for (let r = 0; r < 8; r++) {
@@ -73,7 +90,7 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
       }
     }
     return null;
-  }, [chess]);
+  }, [chess, customInCheck]);
 
   const canControlPiece = (pieceColor: 'w' | 'b') => {
     if (!interactive) return false;
@@ -83,6 +100,14 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
   };
 
   const tryMove = (from: string, to: string) => {
+    if (customLegalMoves) {
+      const matching = customLegalMoves(from).filter((m) => m.to === to);
+      if (matching.length === 0) return false;
+      setSelectedSq(null);
+      onMove?.(from, to);
+      return true;
+    }
+
     const moves = chess.moves({ square: from as Square, verbose: true });
     const matching = moves.filter((m) => m.to === to);
     if (matching.length === 0) return false;
@@ -126,7 +151,7 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
   const boardGrid = chess.board();
 
   return (
-    <div className="chessboard-wrapper">
+    <div className={`chessboard-wrapper theme-${boardTheme}`}>
       <div className="chessboard-grid">
         {displayRanks.map((rank, rIdx) =>
           displayFiles.map((file, fIdx) => {
@@ -175,7 +200,7 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
                     }}
                     onDragEnd={() => setDragFrom(null)}
                   >
-                    <ChessPieceSvg type={piece.type} color={piece.color} />
+                    <ChessPieceSvg type={piece.type} color={piece.color} pieceSet={pieceSet} />
                   </div>
                 )}
               </div>
@@ -241,7 +266,7 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
                     setPendingPromo(null);
                   }}
                 >
-                  <ChessPieceSvg type={p} color={pendingPromo.color} />
+                  <ChessPieceSvg type={p} color={pendingPromo.color} pieceSet={pieceSet} />
                 </button>
               ))}
             </div>

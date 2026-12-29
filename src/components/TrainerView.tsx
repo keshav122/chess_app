@@ -1,7 +1,8 @@
 import React, { useState, useMemo } from 'react';
 import { Chess } from 'chess.js';
 import { Target, CheckCircle2, XCircle, Lightbulb, RotateCcw, Award } from 'lucide-react';
-import { ChessBoard, BoardArrow } from './ChessBoard';
+import { ChessBoard, BoardArrow, BoardThemeId } from './ChessBoard';
+import { PieceSetId } from './ChessPieceSvg';
 import { CATEGORY_LABELS, MistakeCategory, MistakeScenario } from '../engine/gameAnalyzer';
 import { PlayerProfile, recordScenarioAttempt } from '../services/profileService';
 import { STARTER_SCENARIOS } from '../data/curatedScenarios';
@@ -10,6 +11,8 @@ import { playChessSound } from '../utils/sound';
 interface TrainerViewProps {
   profile: PlayerProfile;
   onProfileUpdate: (p: PlayerProfile) => void;
+  pieceSet?: PieceSetId;
+  boardTheme?: BoardThemeId;
   initialCustomScenario?: {
     fen: string;
     bestUci: string;
@@ -21,6 +24,8 @@ interface TrainerViewProps {
 export const TrainerView: React.FC<TrainerViewProps> = ({
   profile,
   onProfileUpdate,
+  pieceSet = 'classic',
+  boardTheme = 'green',
   initialCustomScenario
 }) => {
   const allScenarios: MistakeScenario[] = useMemo(() => {
@@ -141,6 +146,8 @@ export const TrainerView: React.FC<TrainerViewProps> = ({
           interactive={status === 'playing'}
           allowedColor={activeScenario.playerColor}
           arrows={hintArrows}
+          pieceSet={pieceSet}
+          boardTheme={boardTheme}
           onMove={handleMove}
         />
 

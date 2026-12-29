@@ -1,33 +1,150 @@
 import fs from 'fs';
 import path from 'path';
+import crypto from 'crypto';
 import { fileURLToPath } from 'url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DATA_DIR = path.join(__dirname, '..', 'data');
 const PROFILES_FILE = path.join(DATA_DIR, 'profiles.json');
+const USERS_FILE = path.join(DATA_DIR, 'users.json');
+const SESSIONS_FILE = path.join(DATA_DIR, 'sessions.json');
 
-function ensureDataDir() {
+function ensureFile(filePath, defaultContent) {
   if (!fs.existsSync(DATA_DIR)) {
     fs.mkdirSync(DATA_DIR, { recursive: true });
   }
-  if (!fs.existsSync(PROFILES_FILE)) {
-    fs.writeFileSync(PROFILES_FILE, JSON.stringify({}, null, 2), 'utf-8');
+  if (!fs.existsSync(filePath)) {
+    fs.writeFileSync(filePath, JSON.stringify(defaultContent, null, 2), 'utf-8');
   }
+}
+
+function readJson(filePath, fallback) {
+  ensureFile(filePath, fallback);
+  try {
+    return JSON.parse(fs.readFileSync(filePath, 'utf-8'));
+  } catch {
+    return fallback;
+  }
+}
+
+function writeJson(filePath, data) {
+  ensureFile(filePath, data);
+  fs.writeFileSync(filePath, JSON.stringify(data, null, 2), 'utf-8');
 }
 
 function readProfiles() {
-  ensureDataDir();
-  try {
-    const raw = fs.readFileSync(PROFILES_FILE, 'utf-8');
-    return JSON.parse(raw);
-  } catch {
-    return {};
-  }
+  return readJson(PROFILES_FILE, {});
 }
 
 function writeProfiles(profiles) {
-  ensureDataDir();
-  fs.writeFileSync(PROFILES_FILE, JSON.stringify(profiles, null, 2), 'utf-8');
+  writeJson(PROFILES_FILE, profiles);
+}
+
+function hashPassword(password, salt = crypto.randomBytes(16).toString('hex')) {
+  const hash = crypto.scryptSync(password, salt, 64).toString('hex');
+  return `${salt}:${hash}`;
+}
+
+function verifyPassword(password, stored) {
+  const [salt, key] = (stored || '').split(':');
+  if (!salt || !key) return false;
+  const derived = crypto.scryptSync(password, salt, 64);
+  const keyBuf = Buffer.from(key, 'hex');
+  if (derived.length !== keyBuf.length) return false;
+  return crypto.timingSafeEqual(derived, keyBuf);
+}
+
+function sanitizeUser(user) {
+  return {
+    id: user.id,
+    username: user.username,
+    displayName: user.displayName,
+    createdAt: user.createdAt
+  };
+}
+
+export function registerUser({ username, password, displayName, guestPlayerId }) {
+  const cleanUsername = (username || '').trim().toLowerCase();
+  if (!cleanUsername || cleanUsername.length < 3) {
+    throw new Error('Username must be at least 3 characters.');
+  }
+  if (!/^[a-z0-9_.-]+$/.test(cleanUsername)) {
+    throw new Error('Username can only contain letters, numbers, underscores, dots, or hyphens.');
+  }
+  if (!password || password.length < 4) {
+    throw new Error('Password must be at least 4 characters.');
+  }
+
+  const users = readJson(USERS_FILE, {});
+  if (users[cleanUsername]) {
+    throw new Error('That username is already taken.');
+  }
+
+  const userId = `user_${crypto.randomBytes(6).toString('hex')}`;
+  const user = {
+    id: userId,
+    username: cleanUsername,
+    displayName: (displayName || username).trim().slice(0, 28) || cleanUsername,
+    passwordHash: hashPassword(password),
+    createdAt: new Date().toISOString()
+  };
+
+  users[cleanUsername] = user;
+  writeJson(USERS_FILE, users);
+
+  // Migrate guest profile if present
+  if (guestPlayerId && guestPlayerId !== userId) {
+    const profiles = readProfiles();
+    if (profiles[guestPlayerId] && !profiles[userId]) {
+      profiles[userId] = {
+        ...profiles[guestPlayerId],
+        playerId: userId
+      };
+      writeProfiles(profiles);
+    }
+  }
+
+  const token = crypto.randomBytes(24).toString('hex');
+  const sessions = readJson(SESSIONS_FILE, {});
+  sessions[token] = { userId, username: cleanUsername, createdAt: new Date().toISOString() };
+  writeJson(SESSIONS_FILE, sessions);
+
+  return { token, user: sanitizeUser(user) };
+}
+
+export function loginUser({ username, password }) {
+  const cleanUsername = (username || '').trim().toLowerCase();
+  const users = readJson(USERS_FILE, {});
+  const user = users[cleanUsername];
+  if (!user || !verifyPassword(password || '', user.passwordHash)) {
+    throw new Error('Invalid username or password.');
+  }
+
+  const token = crypto.randomBytes(24).toString('hex');
+  const sessions = readJson(SESSIONS_FILE, {});
+  sessions[token] = { userId: user.id, username: cleanUsername, createdAt: new Date().toISOString() };
+  writeJson(SESSIONS_FILE, sessions);
+
+  return { token, user: sanitizeUser(user) };
+}
+
+export function getUserByToken(token) {
+  if (!token) return null;
+  const sessions = readJson(SESSIONS_FILE, {});
+  const session = sessions[token];
+  if (!session) return null;
+  const users = readJson(USERS_FILE, {});
+  const user = users[session.username];
+  return user ? sanitizeUser(user) : null;
+}
+
+export function logoutToken(token) {
+  if (!token) return;
+  const sessions = readJson(SESSIONS_FILE, {});
+  if (sessions[token]) {
+    delete sessions[token];
+    writeJson(SESSIONS_FILE, sessions);
+  }
 }
 
 function defaultProfile(playerId) {

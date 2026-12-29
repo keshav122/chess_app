@@ -4,7 +4,15 @@ import path from 'path';
 import fs from 'fs';
 import { fileURLToPath } from 'url';
 import { attachMultiplayer } from './multiplayer.js';
-import { getProfile, recordMatch, updateScenarioProgress } from './storage.js';
+import {
+  getProfile,
+  recordMatch,
+  updateScenarioProgress,
+  registerUser,
+  loginUser,
+  getUserByToken,
+  logoutToken
+} from './storage.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT_DIR = path.join(__dirname, '..');
@@ -18,6 +26,42 @@ app.use(express.json({ limit: '2mb' }));
 if (fs.existsSync(STOCKFISH_DIR)) {
   app.use('/stockfish', express.static(STOCKFISH_DIR));
 }
+
+// Auth endpoints
+app.post('/api/auth/register', (req, res) => {
+  try {
+    const result = registerUser(req.body || {});
+    res.json(result);
+  } catch (err) {
+    res.status(400).json({ error: err.message || 'Registration failed' });
+  }
+});
+
+app.post('/api/auth/login', (req, res) => {
+  try {
+    const result = loginUser(req.body || {});
+    res.json(result);
+  } catch (err) {
+    res.status(401).json({ error: err.message || 'Login failed' });
+  }
+});
+
+app.get('/api/auth/me', (req, res) => {
+  const auth = req.headers.authorization || '';
+  const token = auth.startsWith('Bearer ') ? auth.slice(7).trim() : '';
+  const user = getUserByToken(token);
+  if (!user) {
+    return res.status(401).json({ error: 'Not authenticated' });
+  }
+  res.json({ user });
+});
+
+app.post('/api/auth/logout', (req, res) => {
+  const auth = req.headers.authorization || '';
+  const token = auth.startsWith('Bearer ') ? auth.slice(7).trim() : '';
+  logoutToken(token);
+  res.json({ ok: true });
+});
 
 // REST API for mistake tracking, match history, and training scenarios
 app.get('/api/profile/:playerId', (req, res) => {

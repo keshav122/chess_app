@@ -10,7 +10,8 @@ import {
   Target,
   ArrowLeft
 } from 'lucide-react';
-import { ChessBoard, BoardArrow } from './ChessBoard';
+import { ChessBoard, BoardArrow, BoardThemeId } from './ChessBoard';
+import { PieceSetId } from './ChessPieceSvg';
 import { EvalBar } from './EvalBar';
 import { AnalyzedMove, AlternateMoveRating, GameAnalysisResult, MoveQuality } from '../engine/gameAnalyzer';
 
@@ -36,6 +37,8 @@ interface ReviewViewProps {
   resultText: string;
   userColor: 'w' | 'b' | 'both';
   startFen?: string;
+  pieceSet?: PieceSetId;
+  boardTheme?: BoardThemeId;
   onBack: () => void;
   onPracticeScenario?: (fen: string, bestUci: string, bestSan: string, playedSan: string) => void;
 }
@@ -56,6 +59,8 @@ export const ReviewView: React.FC<ReviewViewProps> = ({
   resultText,
   userColor,
   startFen,
+  pieceSet = 'classic',
+  boardTheme = 'green',
   onBack,
   onPracticeScenario
 }) => {
@@ -161,6 +166,8 @@ export const ReviewView: React.FC<ReviewViewProps> = ({
             fen={currentFen}
             orientation={orientation}
             interactive={false}
+            pieceSet={pieceSet}
+            boardTheme={boardTheme}
             lastMove={
               currentMove && currentMove.uci.length >= 4
                 ? { from: currentMove.uci.slice(0, 2), to: currentMove.uci.slice(2, 4) }

@@ -13,12 +13,15 @@ import {
   RotateCcw
 } from 'lucide-react';
 import { WORLD_FINALS, WorldFinalGame } from '../data/worldFinals';
-import { ChessBoard } from './ChessBoard';
+import { ChessBoard, BoardThemeId } from './ChessBoard';
+import { PieceSetId } from './ChessPieceSvg';
 import { DIFFICULTIES, DifficultyId, getDifficulty } from '../engine/difficulties';
 import { stockfish } from '../engine/stockfishService';
 import { playChessSound } from '../utils/sound';
 
 interface WorldFinalsViewProps {
+  pieceSet?: PieceSetId;
+  boardTheme?: BoardThemeId;
   onReviewGame: (opts: {
     moves: string[];
     whiteName: string;
@@ -29,7 +32,11 @@ interface WorldFinalsViewProps {
   }) => void;
 }
 
-export const WorldFinalsView: React.FC<WorldFinalsViewProps> = ({ onReviewGame }) => {
+export const WorldFinalsView: React.FC<WorldFinalsViewProps> = ({
+  pieceSet = 'classic',
+  boardTheme = 'green',
+  onReviewGame
+}) => {
   const [search, setSearch] = useState('');
   const [selectedGame, setSelectedGame] = useState<WorldFinalGame>(WORLD_FINALS[WORLD_FINALS.length - 1]);
   const [replayPly, setReplayPly] = useState(0);
@@ -284,6 +291,8 @@ export const WorldFinalsView: React.FC<WorldFinalsViewProps> = ({ onReviewGame }
           interactive={playMode.active && !playChess.isGameOver() && !engineThinking}
           allowedColor={playMode.active ? playMode.userColor : 'both'}
           lastMove={playMode.active ? lastMove : replayState.lastMove}
+          pieceSet={pieceSet}
+          boardTheme={boardTheme}
           onMove={handleUserPlayMove}
         />
 

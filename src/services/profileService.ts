@@ -1,4 +1,5 @@
 import { MistakeCategory, MistakeScenario } from '../engine/gameAnalyzer';
+import { getStoredUser } from './authService';
 
 export interface MatchSummary {
   id: string;
@@ -22,7 +23,7 @@ const PLAYER_ID_KEY = 'anansen_player_id';
 const PLAYER_NAME_KEY = 'anansen_player_name';
 const PROFILE_CACHE_KEY = 'anansen_profile_cache';
 
-export function getOrCreatePlayerId(): string {
+export function getGuestPlayerId(): string {
   let id = localStorage.getItem(PLAYER_ID_KEY);
   if (!id) {
     id = `player_${Math.random().toString(36).slice(2, 10)}`;
@@ -31,8 +32,16 @@ export function getOrCreatePlayerId(): string {
   return id;
 }
 
+export function getOrCreatePlayerId(): string {
+  const user = getStoredUser();
+  if (user) return user.id;
+  return getGuestPlayerId();
+}
+
 export function getPlayerName(): string {
-  return localStorage.getItem(PLAYER_NAME_KEY) || 'Player';
+  const user = getStoredUser();
+  if (user) return user.displayName;
+  return localStorage.getItem(PLAYER_NAME_KEY) || 'Guest Player';
 }
 
 export function setPlayerName(name: string) {

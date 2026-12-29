@@ -12,7 +12,8 @@ import {
   Send,
   Copy
 } from 'lucide-react';
-import { ChessBoard } from './ChessBoard';
+import { ChessBoard, BoardThemeId } from './ChessBoard';
+import { PieceSetId } from './ChessPieceSvg';
 import { getOrCreatePlayerId, getPlayerName, setPlayerName } from '../services/profileService';
 import { playChessSound } from '../utils/sound';
 
@@ -24,6 +25,8 @@ interface OpenRoom {
 }
 
 interface MultiplayerViewProps {
+  pieceSet?: PieceSetId;
+  boardTheme?: BoardThemeId;
   onReviewGame: (opts: {
     moves: string[];
     whiteName: string;
@@ -47,7 +50,11 @@ function formatClock(ms: number): string {
   return `${m}:${s.toString().padStart(2, '0')}`;
 }
 
-export const MultiplayerView: React.FC<MultiplayerViewProps> = ({ onReviewGame }) => {
+export const MultiplayerView: React.FC<MultiplayerViewProps> = ({
+  pieceSet = 'classic',
+  boardTheme = 'green',
+  onReviewGame
+}) => {
   const wsRef = useRef<WebSocket | null>(null);
   const [connected, setConnected] = useState(false);
   const [onlineCount, setOnlineCount] = useState(1);
@@ -280,6 +287,8 @@ export const MultiplayerView: React.FC<MultiplayerViewProps> = ({ onReviewGame }
             interactive={!gameOverText && chess.turn() === yourColor}
             allowedColor={yourColor}
             lastMove={lastMove}
+            pieceSet={pieceSet}
+            boardTheme={boardTheme}
             onMove={handleMove}
           />
 
