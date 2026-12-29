@@ -241,7 +241,7 @@ export function App() {
       await new Promise((r) => setTimeout(r, isVariant ? 260 : 140));
 
       if (isVariant) {
-        const depth = difficulty === 'easy' ? 1 : difficulty === 'expert' || difficulty === 'anansen' ? 3 : 2;
+        const depth = difficulty === 'easy' ? 1 : difficulty === 'expert' || difficulty === 'chanakya' ? 3 : 2;
         const aiMove = await getVariantAiMoveAsync(variantState, depth);
         if (aiMove) {
           const next = applyVariantMove(variantState, aiMove.from, aiMove.to);
@@ -542,7 +542,7 @@ export function App() {
           <div className="rail-brand" onClick={() => setActiveTab('computer')}>
             <span className="brand-mark">♔</span>
             <div>
-              <div className="brand-title">AnanSen</div>
+              <div className="brand-title">Shatranj</div>
               <div className="brand-tag">Chess Studio</div>
             </div>
           </div>

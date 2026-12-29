@@ -19,9 +19,9 @@ export interface PlayerProfile {
   matches: MatchSummary[];
 }
 
-const PLAYER_ID_KEY = 'anansen_player_id';
-const PLAYER_NAME_KEY = 'anansen_player_name';
-const PROFILE_CACHE_KEY = 'anansen_profile_cache';
+const PLAYER_ID_KEY = 'shatranj_player_id';
+const PLAYER_NAME_KEY = 'shatranj_player_name';
+const PROFILE_CACHE_KEY = 'shatranj_profile_cache';
 
 export function getGuestPlayerId(): string {
   let id = localStorage.getItem(PLAYER_ID_KEY);

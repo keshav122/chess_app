@@ -47,7 +47,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({ onClose, onSuccess }) => {
 
         <div className="auth-header">
           <div className="auth-logo">♔</div>
-          <h2>{mode === 'login' ? 'Sign in to AnanSen' : 'Create your account'}</h2>
+          <h2>{mode === 'login' ? 'Sign in to Shatranj' : 'Create your account'}</h2>
           <p className="muted-text">
             {mode === 'login'
               ? 'Sync your match history, mistake trainer, and ratings across sessions.'
@@ -126,7 +126,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({ onClose, onSuccess }) => {
         </form>
 
         <div className="auth-footer">
-          <ShieldCheck size={14} /> Local account stored securely on your AnanSen server
+          <ShieldCheck size={14} /> Local account stored securely on your Shatranj server
         </div>
       </div>
     </div>

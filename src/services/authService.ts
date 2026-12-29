@@ -5,8 +5,8 @@ export interface AuthUser {
   createdAt: string;
 }
 
-const TOKEN_KEY = 'anansen_auth_token';
-const USER_KEY = 'anansen_auth_user';
+const TOKEN_KEY = 'shatranj_auth_token';
+const USER_KEY = 'shatranj_auth_user';
 
 export function getStoredToken(): string | null {
   return localStorage.getItem(TOKEN_KEY);
@@ -24,7 +24,7 @@ export function getStoredUser(): AuthUser | null {
 function saveSession(token: string, user: AuthUser) {
   localStorage.setItem(TOKEN_KEY, token);
   localStorage.setItem(USER_KEY, JSON.stringify(user));
-  localStorage.setItem('anansen_player_name', user.displayName);
+  localStorage.setItem('shatranj_player_name', user.displayName);
 }
 
 export function clearSession() {

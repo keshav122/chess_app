@@ -4,7 +4,7 @@ export type DifficultyId =
   | 'hard'
   | 'very_hard'
   | 'expert'
-  | 'anansen';
+  | 'chanakya';
 
 export interface DifficultyConfig {
   id: DifficultyId;
@@ -75,10 +75,10 @@ export const DIFFICULTIES: DifficultyConfig[] = [
     badgeColor: '#ef4444'
   },
   {
-    id: 'anansen',
-    name: 'AnanSen',
+    id: 'chanakya',
+    name: 'Chanakya',
     elo: '2850+',
-    tagline: 'Grandmaster fusion — Anand speed meets Carlsen endgame',
+    tagline: 'Master strategist — grandmaster precision & endgame mastery',
     skillLevel: 20,
     depth: 16,
     moveTimeMs: 1200,
