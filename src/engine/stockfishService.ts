@@ -9,6 +9,14 @@ export interface EngineEval {
   pv: string[];
 }
 
+export interface MultiPvLine {
+  rank: number;
+  moveUci: string;
+  evalCp: number; // Always from White's perspective
+  mateIn: number | null;
+  pv: string[];
+}
+
 class StockfishService {
   private worker: Worker | null = null;
   private ready = false;
@@ -194,6 +202,45 @@ class StockfishService {
       } catch {
         const fb = fallbackBestMove(fen, 2);
         return { bestMoveUci: fb.moveUci, evalCp: fb.evalCp, mateIn: null, pv: [fb.moveUci] };
+      }
+    });
+  }
+
+  public async evaluatePositionMultiPv(
+    fen: string,
+    multiPv = 4,
+    depth = 10,
+    moveTimeMs = 280
+  ): Promise<MultiPvLine[]> {
+    return this.enqueue(async () => {
+      try {
+        await this.init();
+        const res = await this.runSearch(fen, {
+          skillLevel: 20,
+          depth,
+          moveTimeMs,
+          multiPv
+        });
+        const entries = Array.from(res.lines.entries())
+          .sort((a, b) => a[0] - b[0])
+          .filter(([, val]) => val.pv.length > 0 && val.pv[0] !== '(none)')
+          .map(([rank, val]) => ({
+            rank,
+            moveUci: val.pv[0],
+            evalCp: val.cp,
+            mateIn: val.mate,
+            pv: val.pv
+          }));
+        if (entries.length > 0) return entries;
+        if (res.bestMove && res.bestMove !== '(none)') {
+          return [{ rank: 1, moveUci: res.bestMove, evalCp: 0, mateIn: null, pv: [res.bestMove] }];
+        }
+        return [];
+      } catch {
+        const fb = fallbackBestMove(fen, 2);
+        return fb.moveUci
+          ? [{ rank: 1, moveUci: fb.moveUci, evalCp: fb.evalCp, mateIn: null, pv: [fb.moveUci] }]
+          : [];
       }
     });
   }

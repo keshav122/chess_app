@@ -782,6 +782,114 @@ button, input, select {
   font-size: 13px;
 }
 
+.blunder-reason-box {
+  background: rgba(239, 68, 68, 0.1);
+  border: 1px solid rgba(239, 68, 68, 0.32);
+  border-radius: 8px;
+  padding: 9px 11px;
+  margin-bottom: 10px;
+}
+
+.blunder-reason-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: #fca5a5;
+  margin-bottom: 4px;
+}
+
+.alt-moves-section {
+  margin-bottom: 10px;
+}
+
+.alt-moves-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--muted);
+  margin-bottom: 6px;
+}
+
+.alt-moves-count {
+  font-weight: 500;
+  font-size: 11px;
+}
+
+.alt-moves-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.alt-move-item {
+  width: 100%;
+  text-align: left;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 7px 10px;
+  color: var(--text);
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.alt-move-item:hover {
+  border-color: rgba(148, 163, 184, 0.5);
+}
+
+.alt-move-item.selected {
+  border-color: #22c55e;
+  background: rgba(34, 197, 94, 0.08);
+}
+
+.alt-move-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 3px;
+}
+
+.alt-rating-badge {
+  font-size: 10px;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  padding: 2px 6px;
+  border-radius: 5px;
+  min-width: 46px;
+  text-align: center;
+}
+
+.alt-best { background: rgba(16, 185, 129, 0.22); color: #6ee7b7; }
+.alt-better { background: rgba(56, 189, 248, 0.2); color: #7dd3fc; }
+.alt-good { background: rgba(163, 230, 53, 0.18); color: #bef264; }
+.alt-avg { background: rgba(148, 163, 184, 0.2); color: #cbd5e1; }
+
+.alt-move-san {
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.alt-move-eval {
+  margin-left: auto;
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.alt-move-reason {
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--muted);
+}
+
 .review-moves-grid {
   display: flex;
   flex-wrap: wrap;

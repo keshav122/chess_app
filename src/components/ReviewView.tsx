@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import {
   ChevronLeft,
   ChevronRight,
@@ -12,7 +12,22 @@ import {
 } from 'lucide-react';
 import { ChessBoard, BoardArrow } from './ChessBoard';
 import { EvalBar } from './EvalBar';
-import { AnalyzedMove, GameAnalysisResult, MoveQuality } from '../engine/gameAnalyzer';
+import { AnalyzedMove, AlternateMoveRating, GameAnalysisResult, MoveQuality } from '../engine/gameAnalyzer';
+
+const ALT_RATING_META: Record<AlternateMoveRating, { label: string; cls: string }> = {
+  best: { label: 'Best', cls: 'alt-best' },
+  better: { label: 'Better', cls: 'alt-better' },
+  good: { label: 'Good', cls: 'alt-good' },
+  avg: { label: 'Avg', cls: 'alt-avg' }
+};
+
+function formatEvalText(evalCp: number, mateIn: number | null): string {
+  if (mateIn !== null) {
+    return mateIn > 0 ? `M${mateIn}` : `-M${Math.abs(mateIn)}`;
+  }
+  const pawns = evalCp / 100;
+  return `${pawns >= 0 ? '+' : ''}${pawns.toFixed(1)}`;
+}
 
 interface ReviewViewProps {
   analysis: GameAnalysisResult;
@@ -46,6 +61,11 @@ export const ReviewView: React.FC<ReviewViewProps> = ({
 }) => {
   const [plyIndex, setPlyIndex] = useState<number>(analysis.moves.length); // 0..moves.length
   const [orientation, setOrientation] = useState<'w' | 'b'>(userColor === 'b' ? 'b' : 'w');
+  const [selectedAltUci, setSelectedAltUci] = useState<string | null>(null);
+
+  useEffect(() => {
+    setSelectedAltUci(null);
+  }, [plyIndex]);
 
   const currentMove: AnalyzedMove | null =
     plyIndex > 0 ? analysis.moves[plyIndex - 1] : null;
@@ -67,9 +87,13 @@ export const ReviewView: React.FC<ReviewViewProps> = ({
       currentMove.bestMoveUci &&
       currentMove.bestMoveUci.length >= 4
     ) {
+      const altMatch =
+        selectedAltUci &&
+        currentMove.alternateMoves?.find((a) => a.uci === selectedAltUci);
+      const greenUci = altMatch ? altMatch.uci : currentMove.bestMoveUci;
       arr.push({
-        from: currentMove.bestMoveUci.slice(0, 2),
-        to: currentMove.bestMoveUci.slice(2, 4),
+        from: greenUci.slice(0, 2),
+        to: greenUci.slice(2, 4),
         color: '#22c55e'
       });
       if (currentMove.uci.length >= 4) {
@@ -81,7 +105,7 @@ export const ReviewView: React.FC<ReviewViewProps> = ({
       }
     }
     return arr;
-  }, [currentMove]);
+  }, [currentMove, selectedAltUci]);
 
   const mistakeIndices = useMemo(
     () =>
@@ -241,7 +265,60 @@ export const ReviewView: React.FC<ReviewViewProps> = ({
                   {QUALITY_BADGE[currentMove.quality].label} {currentMove.quality.toUpperCase()}
                 </span>
               </div>
-              <p className="move-explanation">{currentMove.explanation}</p>
+              {currentMove.quality === 'blunder' && currentMove.blunderReason ? (
+                <div className="blunder-reason-box">
+                  <div className="blunder-reason-title">
+                    <AlertTriangle size={14} /> Why it&apos;s a blunder
+                  </div>
+                  <p className="move-explanation" style={{ marginBottom: 0 }}>
+                    {currentMove.blunderReason}
+                  </p>
+                </div>
+              ) : (
+                <p className="move-explanation">{currentMove.explanation}</p>
+              )}
+
+              {currentMove.quality === 'blunder' &&
+                currentMove.alternateMoves &&
+                currentMove.alternateMoves.length > 0 && (
+                  <div className="alt-moves-section">
+                    <div className="alt-moves-header">
+                      <span>Appropriate Moves</span>
+                      <span className="alt-moves-count">
+                        {currentMove.alternateMoves.length === 1
+                          ? 'Only 1 appropriate move'
+                          : `${currentMove.alternateMoves.length} options`}
+                      </span>
+                    </div>
+                    <div className="alt-moves-list">
+                      {currentMove.alternateMoves.map((alt) => {
+                        const meta = ALT_RATING_META[alt.rating];
+                        const isSelected = selectedAltUci === alt.uci;
+                        return (
+                          <button
+                            key={alt.uci}
+                            type="button"
+                            className={`alt-move-item ${isSelected ? 'selected' : ''}`}
+                            onClick={() =>
+                              setSelectedAltUci((prev) => (prev === alt.uci ? null : alt.uci))
+                            }
+                            title="Click to preview arrow on board"
+                          >
+                            <div className="alt-move-top">
+                              <span className={`alt-rating-badge ${meta.cls}`}>{meta.label}</span>
+                              <span className="alt-move-san">{alt.san}</span>
+                              <span className="alt-move-eval">
+                                {formatEvalText(alt.evalCp, alt.mateIn)}
+                              </span>
+                            </div>
+                            <div className="alt-move-reason">{alt.reasoning}</div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
               {(currentMove.quality === 'mistake' ||
                 currentMove.quality === 'blunder' ||
                 currentMove.quality === 'inaccuracy') && (
