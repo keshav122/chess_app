@@ -1,3 +1,9 @@
+export interface TurningPoint {
+  ply: number;
+  label: string;
+  description: string;
+}
+
 export interface WorldFinalGame {
   id: string;
   year: number;
@@ -9,6 +15,7 @@ export interface WorldFinalGame {
   opening: string;
   location: string;
   summary: string;
+  turningPoints?: TurningPoint[];
   pgn: string;
 }
 
@@ -63,6 +70,10 @@ export const WORLD_FINALS: WorldFinalGame[] = [
     opening: 'King\'s Indian Defense',
     location: 'Moscow, USSR',
     summary: 'Mikhail Tal unleashes the famous 21...Nf4! knight sacrifice, shattering Botvinnik\'s position in one of the greatest World Championship games ever played.',
+    turningPoints: [
+      { ply: 41, label: 'Move 21: Tal\'s Nf4!!', description: 'Before 21...Nf4! — jump in and play the Magician\'s attack or defend as Botvinnik.' },
+      { ply: 49, label: 'Move 25: ...fxe2', description: 'Tal\'s passed pawn storms down the board.' }
+    ],
     pgn: '1. c4 Nf6 2. Nf3 g6 3. g3 Bg7 4. Bg2 O-O 5. d4 d6 6. Nc3 Nbd7 7. O-O e5 8. e4 c6 9. h3 Qb6 10. d5 cxd5 11. cxd5 Nc5 12. Ne1 Bd7 13. Nd3 Nxd3 14. Qxd3 Rfc8 15. Rb1 Nh5 16. Be3 Qb4 17. Qe2 Rc4 18. Rfc1 Rac8 19. Kh2 f5 20. exf5 Bxf5 21. Ra1 Nf4 22. gxf4 exf4 23. Bd2 Qxb2 24. Rab1 f3 25. Rxb2 fxe2 26. Rb3 Rd4 27. Be1 Be5+ 28. Kg1 Bf4 29. Nxe2 Rxc1 30. Nxd4 Rxe1+ 31. Bf1 Be4 32. Ne2 Be5 33. f4 Bf6 34. Rxb7 Bxd5 35. Rc7 Bxa2 36. Rxa7 Bc4 37. Ra8+ Kf7 38. Ra7+ Ke6 39. Ra3 d5 40. Kf2 Bh4+ 41. Kg2 Kd6 42. Ng3 Bxg3 43. Bxc4 dxc4 44. Kxg3 Kd5 45. Ra7 c3 46. Rc7 Kd4 47. Rd7+'
   },
   {
@@ -89,6 +100,10 @@ export const WORLD_FINALS: WorldFinalGame[] = [
     opening: 'Sicilian Defense, Scheveningen',
     location: 'Moscow, USSR',
     summary: 'Kasparov\'s immortal ...d5 pawn sacrifice plants a monster knight on d3 — the famous "Octopus" — paralyzing Karpov\'s entire army.',
+    turningPoints: [
+      { ply: 22, label: 'Move 11: ...d5!?', description: 'Kasparov\'s audacious pawn sacrifice to seize dark squares.' },
+      { ply: 32, label: 'Move 16: The Octopus Nd3', description: 'Just before 16...Nd3 plants the monster knight.' }
+    ],
     pgn: '1. e4 c5 2. Nf3 e6 3. d4 cxd4 4. Nxd4 Nc6 5. Nb5 d6 6. c4 Nf6 7. N1c3 a6 8. Na3 d5 9. cxd5 exd5 10. exd5 Nb4 11. Be2 Bc5 12. O-O O-O 13. Bf3 Bf5 14. Bg5 Re8 15. Qd2 b5 16. Rad1 Nd3 17. Nab1 h6 18. Bh4 b4 19. Na4 Bd6 20. Bg3 Rc8 21. b3 g5 22. Bxd6 Qxd6 23. g3 Nd7 24. Bg2 Qf6 25. a3 a5 26. axb4 axb4 27. Qa2 Bg6 28. d6 g4 29. Qd2 Kg7 30. f3 Qxd6 31. fxg4 Qd4+ 32. Kh1 Nf6 33. Rf4 Ne4 34. Qxd3 Nf2+ 35. Rxf2 Bxd3 36. Rfd2 Qe3 37. Rxd3 Rc1 38. Nb2 Qf2 39. Nd2 Rxd1+ 40. Nxd1 Re1+'
   },
   {
@@ -115,6 +130,10 @@ export const WORLD_FINALS: WorldFinalGame[] = [
     opening: 'Queen\'s Gambit Declined, Lasker',
     location: 'Sofia, Bulgaria',
     summary: 'Tied 5.5–5.5 in the final classical game, Viswanathan Anand plays the Lasker Defense with Black and launches a fearless counterattack to retain his crown.',
+    turningPoints: [
+      { ply: 60, label: 'Move 30: ...e5!', description: 'Anand strikes in the center to seize the initiative.' },
+      { ply: 64, label: 'Move 32: ...Qxe4+', description: 'The queenside/center counterattack breaks through.' }
+    ],
     pgn: '1. d4 d5 2. c4 e6 3. Nf3 Nf6 4. Nc3 Be7 5. Bg5 h6 6. Bh4 O-O 7. e3 Ne4 8. Bxe7 Qxe7 9. Rc1 c6 10. Be2 Nxc3 11. Rxc3 dxc4 12. Bxc4 Nd7 13. O-O b6 14. Bd3 c5 15. Be4 Rb8 16. Qc2 Nf6 17. dxc5 Nxe4 18. Qxe4 bxc5 19. Qc2 Bb7 20. Nd2 Rfd8 21. f3 Ba6 22. Rf2 Rd7 23. g3 Rbd8 24. Kg2 Bd3 25. Qc1 Ba6 26. Ra3 Bb7 27. Nb3 Rc7 28. Na5 Ba8 29. Nc4 e5 30. e4 f5 31. exf5 e4 32. fxe4 Qxe4+ 33. Kh3 Rd4 34. Ne3 Qe8 35. g4 h5 36. Kh4 g5+ 37. fxg6 Qxg6 38. Qf1 Rxg4+ 39. Kh3 Re7 40. Rf8+ Kg7 41. Nf5+ Kh7 42. Rg3 Rxg3+ 43. hxg3 Qg4+ 44. Kh2 Re2+ 45. Kg1 Rg2+ 46. Qxg2 Bxg2 47. Kxg2 Qe2+ 48. Kh3 c4 49. a4 a5 50. Rf6 Kg8 51. Nh6+ Kg7 52. Rb6 Qe4 53. Kh2 Kh7 54. Rd6 Qe5 55. Nf7 Qxb2+ 56. Kh3 Qg7'
   },
   {
@@ -128,6 +147,9 @@ export const WORLD_FINALS: WorldFinalGame[] = [
     opening: 'Queen\'s Gambit Declined, Semi-Slav',
     location: 'Chennai, India',
     summary: 'Magnus Carlsen breaks the deadlock in Chennai, grinding down a seemingly equal rook-and-bishop endgame in trademark Carlsen style.',
+    turningPoints: [
+      { ply: 72, label: 'Move 36: Carlsen\'s Endgame Grind', description: 'Enter the rook-and-bishop squeeze in Chennai.' }
+    ],
     pgn: '1. c4 e6 2. d4 d5 3. Nc3 c6 4. e4 dxe4 5. Nxe4 Bb4+ 6. Nc3 c5 7. a3 Ba5 8. Nf3 Nf6 9. Be3 Nc6 10. Qd3 cxd4 11. Nxd4 Ng4 12. O-O-O Nxe3 13. fxe3 Bc7 14. Nxc6 bxc6 15. Qxd8+ Bxd8 16. Be2 Ke7 17. Bf3 Bd7 18. Ne4 Bb6 19. c5 f5 20. cxb6 fxe4 21. b7 Rab8 22. Bxe4 Rxb7 23. Rhf1 Rb5 24. Rf4 g5 25. Rf3 h5 26. Rdf1 Be8 27. Bc2 Rc5 28. Rf6 h4 29. e4 a5 30. Kd2 Rb5 31. b3 Bh5 32. Kc3 Rc5+ 33. Kb2 Rd8 34. R1f2 Rd4 35. Rh6 Bd1 36. Bb1 Rb5 37. Kc3 c5 38. Rb2 e5 39. Rg6 a4 40. Rxg5 Rxb3+ 41. Rxb3 Bxb3 42. Rxe5+ Kd6 43. Rh5 Rd1 44. e5+ Kd5 45. Bh7 Rc1+ 46. Kb2 Rg1 47. Bg8+ Kc6 48. Rh6+ Kd7 49. Bxb3 axb3 50. Kxb3 Rxg2 51. Rxh4 Ke6 52. a4 Kxe5 53. a5 Kd6 54. Rh7 Kd5 55. a6 c4+ 56. Kc3 Ra2 57. a7 Kc5 58. h4'
   },
   {
@@ -180,6 +202,10 @@ export const WORLD_FINALS: WorldFinalGame[] = [
     opening: 'King\'s Indian Attack / Reversed Grunfeld',
     location: 'Singapore',
     summary: 'At 18 years old, Gukesh D becomes the youngest undisputed World Chess Champion in history after a tense Game 14 endgame.',
+    turningPoints: [
+      { ply: 60, label: 'Move 30: Equal Endgame', description: 'Ding and Gukesh enter the critical bishop-and-rook endgame.' },
+      { ply: 108, label: 'Move 55: Before 55.Rf2??', description: 'Can you hold the draw as Ding Liren — or press for the title as Gukesh?' }
+    ],
     pgn: '1. Nf3 d5 2. g3 c5 3. Bg2 Nc6 4. d4 e6 5. O-O cxd4 6. Nxd4 Nge7 7. c4 Nxd4 8. Qxd4 Nc6 9. Qd1 d4 10. e3 Bc5 11. exd4 Bxd4 12. Nc3 O-O 13. Nb5 Bb6 14. b3 a6 15. Nc3 Bd4 16. Bb2 e5 17. Qd2 Be6 18. Nd5 b5 19. cxb5 axb5 20. Nf4 exf4 21. Bxc6 Bxb2 22. Qxb2 Rb8 23. Rfd1 Qb6 24. Bf3 fxg3 25. hxg3 Rbd8 26. Qe5 h6 27. Rac1 Rxd1+ 28. Rxd1 Qa6 29. Rd2 Rc8 30. Kg2 Qb6 31. Be4 Re8 32. Rd6 Bh3+ 33. Kxh3 Rxe5 34. Rxb6 Rxe4 35. Rxb5 Re2 36. a4 Rxf2 37. a5 Ra2 38. b4 g6 39. g4 Ra3+ 40. Kg2 Kg7 41. Rb6 h5 42. gxh5 gxh5 43. a6 h4 44. b5 f6 45. Rb7+ Kg6 46. a7 h3+ 47. Kh2 Kf5 48. b6 Kg4 49. Rg7+ Kf3 50. Rg8 Ra2+ 51. Kxh3 Ra1 52. Kh2 Ra2+ 53. Kh1 Ra1+ 54. Rg1 Ra2'
   }
 ];

@@ -8,7 +8,10 @@ import {
   Sparkles,
   CheckCircle2,
   Target,
-  ArrowLeft
+  ArrowLeft,
+  Clock,
+  Swords,
+  Share2
 } from 'lucide-react';
 import { ChessBoard, BoardArrow, BoardThemeId } from './ChessBoard';
 import { PieceSetId } from './ChessPieceSvg';
@@ -41,6 +44,7 @@ interface ReviewViewProps {
   boardTheme?: BoardThemeId;
   onBack: () => void;
   onPracticeScenario?: (fen: string, bestUci: string, bestSan: string, playedSan: string) => void;
+  onPlayOutPosition?: (fen: string, playerColor: 'w' | 'b') => void;
 }
 
 const QUALITY_BADGE: Record<MoveQuality, { label: string; cls: string }> = {
@@ -62,11 +66,13 @@ export const ReviewView: React.FC<ReviewViewProps> = ({
   pieceSet = 'classic',
   boardTheme = 'green',
   onBack,
-  onPracticeScenario
+  onPracticeScenario,
+  onPlayOutPosition
 }) => {
   const [plyIndex, setPlyIndex] = useState<number>(analysis.moves.length); // 0..moves.length
   const [orientation, setOrientation] = useState<'w' | 'b'>(userColor === 'b' ? 'b' : 'w');
   const [selectedAltUci, setSelectedAltUci] = useState<string | null>(null);
+  const [copiedChallenge, setCopiedChallenge] = useState(false);
 
   useEffect(() => {
     setSelectedAltUci(null);
@@ -235,6 +241,11 @@ export const ReviewView: React.FC<ReviewViewProps> = ({
             <span className="qs-pill q-mistake">? {counts.mistake} Mistake</span>
             <span className="qs-pill q-blunder">?? {counts.blunder} Blunder</span>
           </div>
+          {(analysis.timeTroubleMistakes.w > 0 || analysis.timeTroubleMistakes.b > 0) && (
+            <div className="tt-summary-pill">
+              <Clock size={13} /> Time-trouble mistakes (&le;30s): ⬜ {analysis.timeTroubleMistakes.w} • ⬛ {analysis.timeTroubleMistakes.b}
+            </div>
+          )}
         </div>
 
         {/* Eval Graph */}
@@ -268,9 +279,20 @@ export const ReviewView: React.FC<ReviewViewProps> = ({
                   {currentMove.moveNumber}
                   {currentMove.color === 'w' ? '.' : '...'} {currentMove.san}
                 </span>
-                <span className={`quality-pill ${QUALITY_BADGE[currentMove.quality].cls}`}>
-                  {QUALITY_BADGE[currentMove.quality].label} {currentMove.quality.toUpperCase()}
-                </span>
+                <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
+                  {currentMove.motifTag && (
+                    <span className="motif-pill">{currentMove.motifTag}</span>
+                  )}
+                  {currentMove.clockSec !== null && currentMove.clockSec !== undefined && (
+                    <span className={`clock-mini-pill ${currentMove.timeTrouble ? 'tt' : ''}`}>
+                      <Clock size={11} /> {Math.floor(currentMove.clockSec / 60)}:
+                      {String(currentMove.clockSec % 60).padStart(2, '0')}
+                    </span>
+                  )}
+                  <span className={`quality-pill ${QUALITY_BADGE[currentMove.quality].cls}`}>
+                    {QUALITY_BADGE[currentMove.quality].label} {currentMove.quality.toUpperCase()}
+                  </span>
+                </div>
               </div>
               {currentMove.quality === 'blunder' && currentMove.blunderReason ? (
                 <div className="blunder-reason-box">
@@ -285,7 +307,7 @@ export const ReviewView: React.FC<ReviewViewProps> = ({
                 <p className="move-explanation">{currentMove.explanation}</p>
               )}
 
-              {currentMove.quality === 'blunder' &&
+              {(currentMove.quality === 'blunder' || currentMove.quality === 'mistake') &&
                 currentMove.alternateMoves &&
                 currentMove.alternateMoves.length > 0 && (
                   <div className="alt-moves-section">
@@ -333,21 +355,53 @@ export const ReviewView: React.FC<ReviewViewProps> = ({
                   <span>
                     <CheckCircle2 size={15} /> Best move: <strong>{currentMove.bestMoveSan}</strong>
                   </span>
-                  {onPracticeScenario && (
+                  <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                    {onPracticeScenario && (
+                      <button
+                        className="btn-primary-xs"
+                        onClick={() =>
+                          onPracticeScenario(
+                            currentMove.fenBefore,
+                            currentMove.bestMoveUci,
+                            currentMove.bestMoveSan,
+                            currentMove.san
+                          )
+                        }
+                      >
+                        <Target size={13} /> Retry Position
+                      </button>
+                    )}
+                    {onPlayOutPosition && (
+                      <button
+                        className="btn-ghost"
+                        style={{ padding: '4px 9px', fontSize: 12 }}
+                        onClick={() => onPlayOutPosition(currentMove.fenBefore, currentMove.color)}
+                        title="Play out this position vs Stockfish"
+                      >
+                        <Swords size={13} /> Play Out
+                      </button>
+                    )}
                     <button
-                      className="btn-primary-xs"
-                      onClick={() =>
-                        onPracticeScenario(
-                          currentMove.fenBefore,
-                          currentMove.bestMoveUci,
-                          currentMove.bestMoveSan,
-                          currentMove.san
-                        )
-                      }
+                      className="btn-ghost"
+                      style={{ padding: '4px 9px', fontSize: 12 }}
+                      onClick={() => {
+                        const payload = {
+                          fen: currentMove.fenBefore,
+                          bestUci: currentMove.bestMoveUci,
+                          bestSan: currentMove.bestMoveSan,
+                          playedSan: currentMove.san
+                        };
+                        const encoded = btoa(unescape(encodeURIComponent(JSON.stringify(payload))));
+                        const url = `${window.location.origin}${window.location.pathname}?challenge=${encodeURIComponent(encoded)}`;
+                        navigator.clipboard?.writeText(url);
+                        setCopiedChallenge(true);
+                        setTimeout(() => setCopiedChallenge(false), 2000);
+                      }}
+                      title="Copy zero-signup challenge link"
                     >
-                      <Target size={13} /> Retry Position
+                      <Share2 size={13} /> {copiedChallenge ? 'Copied!' : 'Share'}
                     </button>
-                  )}
+                  </div>
                 </div>
               )}
             </div>

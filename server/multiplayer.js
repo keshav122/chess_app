@@ -1,4 +1,11 @@
 import { WebSocketServer, WebSocket } from 'ws';
+import { Chess } from 'chess.js';
+import {
+  SUPPORTED_VARIANTS,
+  createInitialVariantState,
+  applyVariantMove,
+  variantStateToFen
+} from './variantRules.js';
 
 const rooms = new Map();
 const clients = new Map(); // ws -> { playerId, name, roomId }
@@ -27,6 +34,7 @@ function getLobbyState() {
         roomId: room.roomId,
         hostName: room.players[0]?.name || 'Player',
         timeControl: room.timeControl,
+        variantId: room.variantId || 'standard',
         hostColorPref: room.hostColorPref,
         createdAt: room.createdAt
       });
@@ -71,12 +79,22 @@ function startRoomGame(room) {
     turn: 'w'
   };
   room.moves = [];
+  room.variantId = SUPPORTED_VARIANTS.includes(room.variantId) ? room.variantId : 'standard';
+  if (room.variantId === 'standard') {
+    room.chess = new Chess();
+    room.variantState = null;
+  } else {
+    room.chess = null;
+    room.variantState = createInitialVariantState(room.variantId);
+  }
 
   for (const player of room.players) {
     const opp = room.players.find((p) => p !== player);
     send(player.ws, {
       type: 'game_start',
       roomId: room.roomId,
+      variantId: room.variantId,
+      variantState: room.variantState,
       yourColor: player.color,
       opponent: { name: opp.name, playerId: opp.playerId },
       timeControl: room.timeControl,
@@ -113,6 +131,28 @@ function leaveCurrentRoom(ws, notifyOpponent = true) {
 export function attachMultiplayer(server) {
   const wss = new WebSocketServer({ server, path: '/ws' });
 
+  // Server-authoritative clock timeout enforcement
+  const clockTimer = setInterval(() => {
+    const now = Date.now();
+    for (const room of rooms.values()) {
+      if (room.status !== 'playing' || !room.clocks || room.clocks.unlimited || room.moves.length === 0) {
+        continue;
+      }
+      const activeColor = room.clocks.turn;
+      const elapsed = now - room.clocks.lastTick;
+      if (room.clocks[activeColor] - elapsed <= 0) {
+        room.clocks[activeColor] = 0;
+        room.status = 'finished';
+        const winner = activeColor === 'w' ? 'b' : 'w';
+        for (const p of room.players) {
+          send(p.ws, { type: 'game_over', reason: 'timeout', winner });
+        }
+      }
+    }
+  }, 1000);
+
+  wss.on('close', () => clearInterval(clockTimer));
+
   wss.on('connection', (ws) => {
     clients.set(ws, { playerId: `anon_${Date.now()}`, name: 'Guest', roomId: null });
     send(ws, getLobbyState());
@@ -147,11 +187,13 @@ export function attachMultiplayer(server) {
           quickMatchQueue = quickMatchQueue.filter((q) => q.ws !== ws);
 
           const roomId = makeRoomCode();
+          const variantId = SUPPORTED_VARIANTS.includes(msg.variantId) ? msg.variantId : 'standard';
           const room = {
             roomId,
             isPublic: msg.isPublic !== false,
             hostColorPref: msg.color || 'random',
             timeControl: msg.timeControl || { label: '10+0 Rapid', minutes: 10, increment: 0 },
+            variantId,
             status: 'waiting',
             createdAt: Date.now(),
             players: [{ ws, playerId: client.playerId, name: client.name, color: null }],
@@ -162,7 +204,7 @@ export function attachMultiplayer(server) {
           rooms.set(roomId, room);
           client.roomId = roomId;
 
-          send(ws, { type: 'room_created', roomId, isPublic: room.isPublic, timeControl: room.timeControl });
+          send(ws, { type: 'room_created', roomId, isPublic: room.isPublic, timeControl: room.timeControl, variantId });
           broadcastLobby();
           break;
         }
@@ -194,8 +236,12 @@ export function attachMultiplayer(server) {
           quickMatchQueue = quickMatchQueue.filter((q) => q.ws !== ws && q.ws.readyState === WebSocket.OPEN);
 
           const tc = msg.timeControl || { label: '10+0 Rapid', minutes: 10, increment: 0 };
+          const variantId = SUPPORTED_VARIANTS.includes(msg.variantId) ? msg.variantId : 'standard';
           const matchIdx = quickMatchQueue.findIndex(
-            (q) => q.timeControl.minutes === tc.minutes && q.timeControl.increment === tc.increment
+            (q) =>
+              q.timeControl.minutes === tc.minutes &&
+              q.timeControl.increment === tc.increment &&
+              q.variantId === variantId
           );
 
           if (matchIdx !== -1) {
@@ -209,6 +255,7 @@ export function attachMultiplayer(server) {
               isPublic: false,
               hostColorPref: 'random',
               timeControl: tc,
+              variantId,
               status: 'waiting',
               createdAt: Date.now(),
               players: [
@@ -224,8 +271,8 @@ export function attachMultiplayer(server) {
             client.roomId = roomId;
             startRoomGame(room);
           } else {
-            quickMatchQueue.push({ ws, timeControl: tc });
-            send(ws, { type: 'quick_match_waiting', timeControl: tc });
+            quickMatchQueue.push({ ws, timeControl: tc, variantId });
+            send(ws, { type: 'quick_match_waiting', timeControl: tc, variantId });
           }
           break;
         }
@@ -248,6 +295,48 @@ export function attachMultiplayer(server) {
           const player = room.players.find((p) => p.ws === ws);
           if (!player || player.color !== room.clocks.turn) return;
 
+          // Server-authoritative move validation
+          let serverFen = '';
+          let serverSan = '';
+          let gameOverPayload = null;
+
+          if (room.variantId === 'standard' && room.chess) {
+            let applied = null;
+            try {
+              applied = room.chess.move(msg.move);
+            } catch {
+              applied = null;
+            }
+            if (!applied) {
+              send(ws, { type: 'error', message: 'Illegal move rejected by server.' });
+              return;
+            }
+            serverFen = room.chess.fen();
+            serverSan = applied.san;
+            if (room.chess.isGameOver()) {
+              if (room.chess.isCheckmate()) {
+                gameOverPayload = { reason: 'checkmate', winner: player.color };
+              } else {
+                gameOverPayload = { reason: 'draw', winner: 'draw' };
+              }
+            }
+          } else if (room.variantState) {
+            const nextState = applyVariantMove(room.variantState, msg.move?.from, msg.move?.to);
+            if (!nextState) {
+              send(ws, { type: 'error', message: 'Illegal variant move rejected by server.' });
+              return;
+            }
+            room.variantState = nextState;
+            serverFen = variantStateToFen(nextState);
+            serverSan = nextState.moves[nextState.moves.length - 1];
+            if (nextState.status !== 'playing') {
+              gameOverPayload = {
+                reason: nextState.status === 'bare_king' ? 'bare king' : nextState.status,
+                winner: nextState.winner || 'draw'
+              };
+            }
+          }
+
           const now = Date.now();
           if (!room.clocks.unlimited && room.moves.length > 0) {
             const elapsed = now - room.clocks.lastTick;
@@ -256,15 +345,24 @@ export function attachMultiplayer(server) {
           room.clocks.lastTick = now;
           room.clocks.turn = player.color === 'w' ? 'b' : 'w';
 
-          room.moves.push(msg.move);
+          room.moves.push(serverSan || msg.move);
           for (const p of room.players) {
             send(p.ws, {
               type: 'move_made',
               move: msg.move,
-              fen: msg.fen,
+              san: serverSan,
+              fen: serverFen,
+              variantId: room.variantId,
+              variantState: room.variantState,
               byColor: player.color,
               clocks: room.clocks
             });
+          }
+          if (gameOverPayload) {
+            room.status = 'finished';
+            for (const p of room.players) {
+              send(p.ws, { type: 'game_over', ...gameOverPayload });
+            }
           }
           break;
         }

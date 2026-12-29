@@ -69,8 +69,12 @@ export interface AnalyzedMove {
   bestMoveUci: string;
   bestMoveSan: string;
   evalLossCp: number;
+  winProbLoss: number;
   quality: MoveQuality;
   category?: MistakeCategory;
+  motifTag?: string;
+  clockSec?: number | null;
+  timeTrouble?: boolean;
   explanation: string;
   blunderReason?: string;
   alternateMoves?: AlternateMove[];
@@ -85,26 +89,47 @@ export interface MistakeScenario {
   bestMoveSan: string;
   bestMoveUci: string;
   category: MistakeCategory;
+  motifTag?: string;
   explanation: string;
   evalLoss: number;
   opponent: string;
   date?: string;
   attempts?: number;
   solvedCount?: number;
+  streak?: number;
+  intervalDays?: number;
+  easeFactor?: number;
+  nextReviewAt?: string;
+  lastReviewedAt?: string;
 }
 
 export interface GameAnalysisResult {
   moves: AnalyzedMove[];
   whiteAccuracy: number;
   blackAccuracy: number;
+  timeTroubleMistakes: { w: number; b: number };
   scenarios: MistakeScenario[];
 }
 
-function classifyMove(evalLossCp: number, isBest: boolean): MoveQuality {
-  if (isBest || evalLossCp <= 10) return 'best';
-  if (evalLossCp <= 35) return 'good';
-  if (evalLossCp <= 90) return 'inaccuracy';
-  if (evalLossCp <= 210) return 'mistake';
+function cpToWinProb(evalCp: number, mateIn: number | null, perspective: 'w' | 'b'): number {
+  const sign = perspective === 'w' ? 1 : -1;
+  if (mateIn !== null) {
+    return mateIn * sign > 0 ? 1 : 0;
+  }
+  const cp = Math.max(-1500, Math.min(1500, evalCp * sign));
+  return 1 / (1 + Math.exp(-0.00368208 * cp));
+}
+
+function classifyMoveByWdl(
+  winProbLoss: number,
+  isBest: boolean,
+  isSacrificeBrilliant: boolean
+): MoveQuality {
+  if (isSacrificeBrilliant) return 'brilliant';
+  if (isBest || winProbLoss <= 0.018) return 'best';
+  if (winProbLoss <= 0.05) return 'good';
+  if (winProbLoss <= 0.11) return 'inaccuracy';
+  if (winProbLoss <= 0.22) return 'mistake';
   return 'blunder';
 }
 
@@ -114,16 +139,50 @@ function categorizeMistake(
   ply: number,
   evalLossCp: number,
   mateBefore: number | null,
-  color: 'w' | 'b'
-): { category: MistakeCategory; explanation: string } {
+  color: 'w' | 'b',
+  bestMoveUci: string,
+  clockSec?: number | null
+): { category: MistakeCategory; motifTag: string; explanation: string } {
   const chessBefore = new Chess(fenBefore);
   const chessAfter = new Chess(fenAfter);
+  const oppColor = color === 'w' ? 'b' : 'w';
+  const timeNote =
+    clockSec !== null && clockSec !== undefined && clockSec <= 30
+      ? ` (with only ${clockSec}s on the clock)`
+      : '';
 
   if (mateBefore !== null && ((color === 'w' && mateBefore > 0) || (color === 'b' && mateBefore < 0))) {
     return {
       category: 'missed_mate',
-      explanation: `You had a forced checkmate in ${Math.abs(mateBefore)}! Look for forcing checks first.`
+      motifTag: 'Missed Mate',
+      explanation: `You had a forced checkmate in ${Math.abs(mateBefore)}! Look for forcing checks first${timeNote}.`
     };
+  }
+
+  // Check if best move creates a fork / double attack or forcing check
+  if (bestMoveUci && bestMoveUci.length >= 4) {
+    try {
+      const testBest = new Chess(fenBefore);
+      const bm = testBest.move({
+        from: bestMoveUci.slice(0, 2),
+        to: bestMoveUci.slice(2, 4),
+        promotion: bestMoveUci.length > 4 ? bestMoveUci[4] : undefined
+      });
+      if (bm) {
+        const hits = findAttackedPieces(testBest, oppColor, color).filter(
+          (h) => h.undefended || PIECE_VALS[h.type] > PIECE_VALS[bm.piece]
+        );
+        if (hits.length >= 2 || (testBest.inCheck() && hits.length >= 1)) {
+          return {
+            category: 'missed_tactic',
+            motifTag: 'Fork / Double Attack',
+            explanation: `Missed a sharp tactical blow (${bm.san}) creating a double attack${timeNote}.`
+          };
+        }
+      }
+    } catch {
+      // ignore
+    }
   }
 
   const pieceCount = chessAfter
@@ -134,46 +193,53 @@ function categorizeMistake(
   if (ply <= 14) {
     return {
       category: 'opening_error',
-      explanation: `Opening inaccuracy/mistake (${(evalLossCp / 100).toFixed(1)} pawns lost). Focus on development and center control.`
+      motifTag: 'Opening',
+      explanation: `Opening inaccuracy/mistake (${(evalLossCp / 100).toFixed(1)} pawns lost)${timeNote}. Focus on development and center control.`
     };
   }
 
   if (pieceCount <= 6) {
     return {
       category: 'endgame_error',
-      explanation: `Endgame slip (${(evalLossCp / 100).toFixed(1)} pawns lost). King activity and pawn breakthroughs are critical here.`
+      motifTag: 'Endgame',
+      explanation: `Endgame slip (${(evalLossCp / 100).toFixed(1)} pawns lost)${timeNote}. King activity and pawn breakthroughs are critical here.`
     };
   }
 
   if (chessAfter.inCheck() || chessBefore.inCheck()) {
     return {
       category: 'king_safety',
-      explanation: `King safety issue (${(evalLossCp / 100).toFixed(1)} pawns lost). Protect your king and check for counter-checks.`
+      motifTag: 'King Safety',
+      explanation: `King safety issue (${(evalLossCp / 100).toFixed(1)} pawns lost)${timeNote}. Protect your king and check for counter-checks.`
     };
   }
 
-  if (evalLossCp >= 250) {
+  const undefendedHits = findAttackedPieces(chessAfter, color, oppColor).filter((h) => h.undefended);
+  if (undefendedHits.length > 0 || evalLossCp >= 250) {
     return {
       category: 'hanging_piece',
-      explanation: `Dropped significant material (${(evalLossCp / 100).toFixed(1)} pawns). Double-check undefended pieces and captures.`
+      motifTag: 'Hanging Piece',
+      explanation: `Left material undefended (${(evalLossCp / 100).toFixed(1)} pawns)${timeNote}. Double-check undefended pieces and captures.`
     };
   }
 
   if (evalLossCp >= 110) {
     return {
       category: 'missed_tactic',
-      explanation: `Missed a stronger tactical continuation (${(evalLossCp / 100).toFixed(1)} pawns lost).`
+      motifTag: 'Missed Tactic',
+      explanation: `Missed a stronger tactical continuation (${(evalLossCp / 100).toFixed(1)} pawns lost)${timeNote}.`
     };
   }
 
   return {
     category: 'positional_drop',
-    explanation: `Suboptimal positional choice (${(evalLossCp / 100).toFixed(1)} pawns lost).`
+    motifTag: 'Positional',
+    explanation: `Suboptimal positional choice (${(evalLossCp / 100).toFixed(1)} pawns lost)${timeNote}.`
   };
 }
 
-function cpToAccuracy(avgLoss: number): number {
-  const acc = 103.1668 * Math.exp(-0.004 * avgLoss) - 3.1668;
+function wdlLossToAccuracy(avgWdlLoss: number): number {
+  const acc = 103.1668 * Math.exp(-4.35 * avgWdlLoss) - 3.1668;
   return Math.max(12, Math.min(99.5, Math.round(acc * 10) / 10));
 }
 
@@ -454,11 +520,13 @@ export async function analyzeGame(
   userColor: 'w' | 'b' | 'both',
   opponentName: string,
   startFen?: string,
-  onProgress?: (pct: number) => void
+  onProgress?: (pct: number) => void,
+  clocksSec?: (number | null)[]
 ): Promise<GameAnalysisResult> {
   const chess = startFen ? new Chess(startFen) : new Chess();
   const analyzed: AnalyzedMove[] = [];
   const scenarios: MistakeScenario[] = [];
+  const timeTroubleMistakes = { w: 0, b: 0 };
 
   // Evaluate initial position
   let prevEval = await stockfish.evaluatePosition(chess.fen(), 9, 160);
@@ -476,20 +544,41 @@ export async function analyzeGame(
 
     const nextEval = await stockfish.evaluatePosition(fenAfter, 9, 160);
 
-    // Compute eval loss from the mover's perspective
+    // Compute eval loss & WDL win-probability loss from the mover's perspective
     const evalBeforeMover = color === 'w' ? prevEval.evalCp : -prevEval.evalCp;
     const evalAfterMover = color === 'w' ? nextEval.evalCp : -nextEval.evalCp;
     const rawLoss = Math.max(0, evalBeforeMover - evalAfterMover);
     const isBest = uci === bestMoveUci;
     const evalLossCp = isBest ? 0 : Math.min(1500, rawLoss);
-    const quality = classifyMove(evalLossCp, isBest);
+
+    const winProbBefore = cpToWinProb(prevEval.evalCp, prevEval.mateIn, color);
+    const winProbAfter = cpToWinProb(nextEval.evalCp, nextEval.mateIn, color);
+    const winProbLoss = isBest ? 0 : Math.max(0, winProbBefore - winProbAfter);
+
+    // Brilliant detection: best move that sacrifices/leaves a non-pawn piece attacked while staying >= even
+    const oppColor = color === 'w' ? 'b' : 'w';
+    const isSacrificeBrilliant =
+      isBest &&
+      !moveObj.captured &&
+      PIECE_VALS[moveObj.piece] >= 3 &&
+      chess.isAttacked(moveObj.to as Square, oppColor) &&
+      chess.attackers(moveObj.to as Square, color).length < chess.attackers(moveObj.to as Square, oppColor).length &&
+      winProbAfter >= 0.48;
+
+    const quality = classifyMoveByWdl(winProbLoss, isBest, isSacrificeBrilliant);
+    const clockSec = clocksSec && clocksSec[i] !== undefined ? clocksSec[i] : null;
+    const timeTrouble = clockSec !== null && clockSec !== undefined && clockSec <= 30;
 
     let category: MistakeCategory | undefined;
+    let motifTag: string | undefined;
     let explanation = 'Solid move.';
     let blunderReason: string | undefined;
     let alternateMoves: AlternateMove[] | undefined;
 
-    if (quality === 'best') {
+    if (quality === 'brilliant') {
+      explanation = 'Brilliant sacrifice! Finds the sharpest winning or equalizing tactic.';
+      motifTag = 'Brilliancy';
+    } else if (quality === 'best') {
       explanation = 'Best engine move!';
     } else if (quality === 'good') {
       explanation = 'Good move, maintains the balance.';
@@ -500,10 +589,17 @@ export async function analyzeGame(
         i + 1,
         evalLossCp,
         prevEval.mateIn,
-        color
+        color,
+        bestMoveUci,
+        clockSec
       );
       category = cat.category;
+      motifTag = timeTrouble ? `${cat.motifTag} • Time Trouble` : cat.motifTag;
       explanation = `${cat.explanation} Better was ${bestMoveSan}.`;
+
+      if ((quality === 'mistake' || quality === 'blunder') && timeTrouble) {
+        timeTroubleMistakes[color] += 1;
+      }
 
       if (quality === 'blunder') {
         blunderReason = explainBlunder(
@@ -517,6 +613,9 @@ export async function analyzeGame(
           bestMoveSan
         );
         explanation = blunderReason;
+      }
+
+      if (quality === 'blunder' || quality === 'mistake') {
         alternateMoves = await buildAlternateMoves(fenBefore, color, i + 1, uci, evalAfterMover);
       }
 
@@ -530,6 +629,7 @@ export async function analyzeGame(
           bestMoveSan,
           bestMoveUci,
           category,
+          motifTag,
           explanation,
           evalLoss: Math.round(evalLossCp),
           opponent: opponentName
@@ -552,8 +652,12 @@ export async function analyzeGame(
       bestMoveUci,
       bestMoveSan,
       evalLossCp,
+      winProbLoss,
       quality,
       category,
+      motifTag,
+      clockSec,
+      timeTrouble,
       explanation,
       blunderReason,
       alternateMoves
@@ -565,16 +669,17 @@ export async function analyzeGame(
     }
   }
 
-  const whiteLosses = analyzed.filter((m) => m.color === 'w').map((m) => m.evalLossCp);
-  const blackLosses = analyzed.filter((m) => m.color === 'b').map((m) => m.evalLossCp);
+  const whiteWdlLosses = analyzed.filter((m) => m.color === 'w').map((m) => m.winProbLoss);
+  const blackWdlLosses = analyzed.filter((m) => m.color === 'b').map((m) => m.winProbLoss);
 
-  const avgW = whiteLosses.length ? whiteLosses.reduce((a, b) => a + b, 0) / whiteLosses.length : 0;
-  const avgB = blackLosses.length ? blackLosses.reduce((a, b) => a + b, 0) / blackLosses.length : 0;
+  const avgW = whiteWdlLosses.length ? whiteWdlLosses.reduce((a, b) => a + b, 0) / whiteWdlLosses.length : 0;
+  const avgB = blackWdlLosses.length ? blackWdlLosses.reduce((a, b) => a + b, 0) / blackWdlLosses.length : 0;
 
   return {
     moves: analyzed,
-    whiteAccuracy: cpToAccuracy(avgW),
-    blackAccuracy: cpToAccuracy(avgB),
+    whiteAccuracy: wdlLossToAccuracy(avgW),
+    blackAccuracy: wdlLossToAccuracy(avgB),
+    timeTroubleMistakes,
     scenarios
   };
 }

@@ -138,5 +138,29 @@ export async function recordScenarioAttempt(
   } catch {
     // ignore
   }
-  return fetchProfile();
+  const current = await fetchProfile();
+  const scenario = current.scenarios.find((s) => s.id === scenarioId);
+  if (scenario) {
+    const now = new Date();
+    scenario.attempts = (scenario.attempts || 0) + 1;
+    scenario.lastReviewedAt = now.toISOString();
+    const prevEase = typeof scenario.easeFactor === 'number' ? scenario.easeFactor : 2.5;
+    const prevStreak = typeof scenario.streak === 'number' ? scenario.streak : 0;
+    const prevInterval = typeof scenario.intervalDays === 'number' ? scenario.intervalDays : 0;
+    if (solved) {
+      scenario.solvedCount = (scenario.solvedCount || 0) + 1;
+      scenario.streak = prevStreak + 1;
+      scenario.intervalDays =
+        scenario.streak === 1 ? 1 : scenario.streak === 2 ? 3 : Math.max(4, Math.round((prevInterval || 3) * prevEase));
+      scenario.easeFactor = Math.min(2.8, Math.round((prevEase + 0.1) * 100) / 100);
+      scenario.nextReviewAt = new Date(now.getTime() + scenario.intervalDays * 86400000).toISOString();
+    } else {
+      scenario.streak = 0;
+      scenario.intervalDays = 0;
+      scenario.easeFactor = Math.max(1.3, Math.round((prevEase - 0.2) * 100) / 100);
+      scenario.nextReviewAt = now.toISOString();
+    }
+    localStorage.setItem(PROFILE_CACHE_KEY, JSON.stringify(current));
+  }
+  return current;
 }

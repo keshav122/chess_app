@@ -10,18 +10,23 @@ import {
   SkipForward,
   Cpu,
   Sparkles,
-  RotateCcw
+  RotateCcw,
+  Share2,
+  Bookmark,
+  Lightbulb
 } from 'lucide-react';
 import { WORLD_FINALS, WorldFinalGame } from '../data/worldFinals';
-import { ChessBoard, BoardThemeId } from './ChessBoard';
+import { ChessBoard, BoardThemeId, BoardArrow } from './ChessBoard';
 import { PieceSetId } from './ChessPieceSvg';
 import { DIFFICULTIES, DifficultyId, getDifficulty } from '../engine/difficulties';
-import { stockfish } from '../engine/stockfishService';
+import { stockfish, uciToSan } from '../engine/stockfishService';
 import { playChessSound } from '../utils/sound';
 
 interface WorldFinalsViewProps {
   pieceSet?: PieceSetId;
   boardTheme?: BoardThemeId;
+  initialFinalId?: string;
+  initialPly?: number;
   onReviewGame: (opts: {
     moves: string[];
     whiteName: string;
@@ -35,11 +40,20 @@ interface WorldFinalsViewProps {
 export const WorldFinalsView: React.FC<WorldFinalsViewProps> = ({
   pieceSet = 'classic',
   boardTheme = 'green',
+  initialFinalId,
+  initialPly,
   onReviewGame
 }) => {
   const [search, setSearch] = useState('');
-  const [selectedGame, setSelectedGame] = useState<WorldFinalGame>(WORLD_FINALS[WORLD_FINALS.length - 1]);
-  const [replayPly, setReplayPly] = useState(0);
+  const [selectedGame, setSelectedGame] = useState<WorldFinalGame>(() => {
+    if (initialFinalId) {
+      const found = WORLD_FINALS.find((g) => g.id === initialFinalId);
+      if (found) return found;
+    }
+    return WORLD_FINALS[WORLD_FINALS.length - 1];
+  });
+  const [replayPly, setReplayPly] = useState(() => (typeof initialPly === 'number' && initialPly >= 0 ? initialPly : 0));
+  const [copiedFinalLink, setCopiedFinalLink] = useState(false);
 
   // Play-as-GM state
   const [playMode, setPlayMode] = useState<{
@@ -61,6 +75,8 @@ export const WorldFinalsView: React.FC<WorldFinalsViewProps> = ({
   const [lastMove, setLastMove] = useState<{ from: string; to: string } | null>(null);
   const [engineThinking, setEngineThinking] = useState(false);
   const [adaptiveDiff, setAdaptiveDiff] = useState<DifficultyId>('medium');
+  const [hintMove, setHintMove] = useState<{ from: string; to: string; san: string } | null>(null);
+  const [hintLoading, setHintLoading] = useState(false);
   const thinkingRef = useRef(false);
 
   const filteredFinals = useMemo(() => {
@@ -117,6 +133,7 @@ export const WorldFinalsView: React.FC<WorldFinalsViewProps> = ({
     setPlayChess(c);
     setPlayMoves(moves);
     setLastMove(lm);
+    setHintMove(null);
     setPlayMode({
       active: true,
       userColor: color,
@@ -193,6 +210,7 @@ export const WorldFinalsView: React.FC<WorldFinalsViewProps> = ({
   const handleUserPlayMove = (from: string, to: string, promotion?: string) => {
     if (!playMode.active || playChess.isGameOver() || engineThinking) return false;
     if (playChess.turn() !== playMode.userColor) return false;
+    setHintMove(null);
 
     const next = new Chess(playChess.fen());
     const m = next.move({ from, to, promotion });
@@ -291,6 +309,11 @@ export const WorldFinalsView: React.FC<WorldFinalsViewProps> = ({
           interactive={playMode.active && !playChess.isGameOver() && !engineThinking}
           allowedColor={playMode.active ? playMode.userColor : 'both'}
           lastMove={playMode.active ? lastMove : replayState.lastMove}
+          arrows={
+            playMode.active && hintMove
+              ? ([{ from: hintMove.from, to: hintMove.to, color: '#22c55e' }] as BoardArrow[])
+              : []
+          }
           pieceSet={pieceSet}
           boardTheme={boardTheme}
           onMove={handleUserPlayMove}
@@ -328,9 +351,39 @@ export const WorldFinalsView: React.FC<WorldFinalsViewProps> = ({
         ) : (
           <div className="review-nav-controls">
             {gameOverText && <span className="review-result-pill">{gameOverText}</span>}
+            {!gameOverText && (
+              <button
+                className="btn-ghost"
+                disabled={engineThinking || hintLoading || playChess.turn() !== playMode.userColor}
+                onClick={async () => {
+                  if (hintMove) {
+                    setHintMove(null);
+                    return;
+                  }
+                  setHintLoading(true);
+                  try {
+                    const res = await stockfish.evaluatePosition(playChess.fen(), 12, 350);
+                    if (res.bestMoveUci && res.bestMoveUci.length >= 4) {
+                      setHintMove({
+                        from: res.bestMoveUci.slice(0, 2),
+                        to: res.bestMoveUci.slice(2, 4),
+                        san: uciToSan(playChess.fen(), res.bestMoveUci)
+                      });
+                    }
+                  } finally {
+                    setHintLoading(false);
+                  }
+                }}
+              >
+                <Lightbulb size={15} /> {hintLoading ? '...' : hintMove ? `Hint: ${hintMove.san}` : 'Hint'}
+              </button>
+            )}
             <button
               className="btn-ghost"
-              onClick={() => setPlayMode((p) => ({ ...p, active: false }))}
+              onClick={() => {
+                setHintMove(null);
+                setPlayMode((p) => ({ ...p, active: false }));
+              }}
             >
               <RotateCcw size={15} /> Exit to Replay
             </button>
@@ -363,6 +416,42 @@ export const WorldFinalsView: React.FC<WorldFinalsViewProps> = ({
           <h3 className="finals-game-title">{selectedGame.title}</h3>
           <div className="finals-opening">{selectedGame.opening}</div>
           <p className="finals-summary">{selectedGame.summary}</p>
+
+          {selectedGame.turningPoints && selectedGame.turningPoints.length > 0 && (
+            <div className="turning-points-box">
+              <div className="tp-title">
+                <Bookmark size={14} /> Key Turning Points
+              </div>
+              <div className="tp-chips">
+                {selectedGame.turningPoints.map((tp) => (
+                  <button
+                    key={tp.ply}
+                    className={`tp-chip ${replayPly === tp.ply ? 'active' : ''}`}
+                    onClick={() => {
+                      setPlayMode((p) => ({ ...p, active: false }));
+                      setReplayPly(Math.min(tp.ply, historicalMoves.length));
+                    }}
+                    title={tp.description}
+                  >
+                    {tp.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
+          <button
+            className="btn-ghost"
+            style={{ width: '100%', justifyContent: 'center', marginTop: 10 }}
+            onClick={() => {
+              const url = `${window.location.origin}${window.location.pathname}?final=${encodeURIComponent(selectedGame.id)}&ply=${replayPly}`;
+              navigator.clipboard?.writeText(url);
+              setCopiedFinalLink(true);
+              setTimeout(() => setCopiedFinalLink(false), 2000);
+            }}
+          >
+            <Share2 size={14} /> {copiedFinalLink ? 'Copied Moment Link!' : 'Share This Moment'}
+          </button>
         </div>
 
         <div className="panel-card">

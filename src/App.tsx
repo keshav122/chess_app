@@ -16,9 +16,11 @@ import {
   BookOpen,
   Swords,
   ChevronRight,
-  Palette
+  Palette,
+  Download,
+  Lightbulb
 } from 'lucide-react';
-import { ChessBoard, BoardThemeId } from './components/ChessBoard';
+import { ChessBoard, BoardThemeId, BoardArrow } from './components/ChessBoard';
 import { PieceSetId, ChessPieceSvg } from './components/ChessPieceSvg';
 import { EvalBar } from './components/EvalBar';
 import { ReviewView } from './components/ReviewView';
@@ -26,8 +28,9 @@ import { TrainerView } from './components/TrainerView';
 import { WorldFinalsView } from './components/WorldFinalsView';
 import { MultiplayerView } from './components/MultiplayerView';
 import { AuthModal } from './components/AuthModal';
+import { ImportModal } from './components/ImportModal';
 import { DIFFICULTIES, DifficultyId, getDifficulty } from './engine/difficulties';
-import { stockfish } from './engine/stockfishService';
+import { stockfish, uciToSan } from './engine/stockfishService';
 import { analyzeGame, GameAnalysisResult } from './engine/gameAnalyzer';
 import {
   VARIANTS,
@@ -37,9 +40,9 @@ import {
   createInitialVariantState,
   variantStateToFen,
   getLegalVariantMoves,
-  applyVariantMove,
-  getVariantAiMove
+  applyVariantMove
 } from './engine/variants';
+import { getVariantAiMoveAsync } from './engine/variantAiService';
 import { fetchProfile, PlayerProfile, saveMatchResult } from './services/profileService';
 import { AuthUser, getStoredUser, logoutAccount, verifySession } from './services/authService';
 import { playChessSound } from './utils/sound';
@@ -87,6 +90,9 @@ export function App() {
   const [activeTab, setActiveTab] = useState<TabId>('computer');
   const [sideTab, setSideTab] = useState<SidePanelTab>('game');
   const [profile, setProfile] = useState<PlayerProfile | null>(null);
+  const [showImportModal, setShowImportModal] = useState(false);
+  const [initialFinal, setInitialFinal] = useState<{ id?: string; ply?: number }>({});
+  const [initialRoomCode, setInitialRoomCode] = useState<string>('');
 
   // Auth state
   const [authUser, setAuthUser] = useState<AuthUser | null>(() => getStoredUser());
@@ -117,6 +123,14 @@ export function App() {
   const [mateIn, setMateIn] = useState<number | null>(null);
   const [engineThinking, setEngineThinking] = useState(false);
   const [resigned, setResigned] = useState(false);
+  const [hintMove, setHintMove] = useState<{
+    from: string;
+    to: string;
+    san: string;
+    evalCp?: number;
+    mateIn?: number | null;
+  } | null>(null);
+  const [hintLoading, setHintLoading] = useState(false);
   const thinkingRef = useRef(false);
 
   // Review state
@@ -144,6 +158,39 @@ export function App() {
       setAuthUser(u);
       fetchProfile().then(setProfile);
     });
+
+    // Handle zero-signup shareable deep links
+    const params = new URLSearchParams(window.location.search);
+    const challengeParam = params.get('challenge');
+    const finalParam = params.get('final');
+    const plyParam = params.get('ply');
+    const roomParam = params.get('room');
+
+    if (challengeParam) {
+      try {
+        const decoded = JSON.parse(decodeURIComponent(escape(atob(challengeParam))));
+        if (decoded && decoded.fen && decoded.bestUci) {
+          setCustomScenario({
+            fen: decoded.fen,
+            bestUci: decoded.bestUci,
+            bestSan: decoded.bestSan || decoded.bestUci,
+            playedSan: decoded.playedSan || '?'
+          });
+          setActiveTab('trainer');
+        }
+      } catch {
+        // ignore malformed challenge link
+      }
+    } else if (finalParam) {
+      setInitialFinal({
+        id: finalParam,
+        ply: plyParam ? parseInt(plyParam, 10) : 0
+      });
+      setActiveTab('finals');
+    } else if (roomParam) {
+      setInitialRoomCode(roomParam.toUpperCase());
+      setActiveTab('multiplayer');
+    }
   }, []);
 
   const isVariant = variantId !== 'standard';
@@ -195,7 +242,7 @@ export function App() {
 
       if (isVariant) {
         const depth = difficulty === 'easy' ? 1 : difficulty === 'expert' || difficulty === 'anansen' ? 3 : 2;
-        const aiMove = getVariantAiMove(variantState, depth);
+        const aiMove = await getVariantAiMoveAsync(variantState, depth);
         if (aiMove) {
           const next = applyVariantMove(variantState, aiMove.from, aiMove.to);
           if (next) {
@@ -272,12 +319,46 @@ export function App() {
     setEvalCp(0);
     setMateIn(null);
     setResigned(false);
+    setHintMove(null);
     setSideTab('game');
+  };
+
+  const handleGetHint = async () => {
+    if (resigned || gameOverText || engineThinking || hintLoading) return;
+    if (currentTurn !== userColor) return;
+    if (hintMove) {
+      setHintMove(null);
+      return;
+    }
+    setHintLoading(true);
+    try {
+      if (isVariant) {
+        const best = await getVariantAiMoveAsync(variantState, 3);
+        if (best) {
+          setHintMove({ from: best.from, to: best.to, san: best.san });
+        }
+      } else {
+        const res = await stockfish.evaluatePosition(chess.fen(), 12, 350);
+        if (res.bestMoveUci && res.bestMoveUci.length >= 4) {
+          const san = uciToSan(chess.fen(), res.bestMoveUci);
+          setHintMove({
+            from: res.bestMoveUci.slice(0, 2),
+            to: res.bestMoveUci.slice(2, 4),
+            san,
+            evalCp: res.evalCp,
+            mateIn: res.mateIn
+          });
+        }
+      }
+    } finally {
+      setHintLoading(false);
+    }
   };
 
   const handleUserMove = (from: string, to: string, promotion?: string) => {
     if (resigned || gameOverText || engineThinking) return false;
     if (currentTurn !== userColor) return false;
+    setHintMove(null);
 
     if (isVariant) {
       const legal = getLegalVariantMoves(variantState, from);
@@ -322,6 +403,7 @@ export function App() {
 
   const handleUndo = () => {
     if (engineThinking || activeMoves.length === 0 || resigned) return;
+    setHintMove(null);
 
     if (isVariant) {
       const stepsBack = variantState.turn === userColor ? 2 : 1;
@@ -354,6 +436,7 @@ export function App() {
     resultText: string;
     userColor: 'w' | 'b' | 'both';
     startFen?: string;
+    clocksSec?: (number | null)[];
     returnTab: TabId;
   }) => {
     if (opts.moves.length === 0) return;
@@ -365,7 +448,8 @@ export function App() {
       opts.userColor,
       opponent,
       opts.startFen,
-      (pct) => setAnalyzingPct(pct)
+      (pct) => setAnalyzingPct(pct),
+      opts.clocksSec
     );
 
     const userAcc = opts.userColor === 'b' ? result.blackAccuracy : result.whiteAccuracy;
@@ -494,6 +578,13 @@ export function App() {
               {totalMistakesTracked > 0 && (
                 <span className="rail-badge">{totalMistakesTracked}</span>
               )}
+            </button>
+            <button
+              className="rail-link"
+              onClick={() => setShowImportModal(true)}
+            >
+              <Download size={18} />
+              <span>Import Games</span>
             </button>
           </nav>
         </div>
@@ -650,6 +741,11 @@ export function App() {
                   interactive={!gameOverText && !engineThinking}
                   allowedColor={userColor}
                   lastMove={lastMove}
+                  arrows={
+                    hintMove
+                      ? ([{ from: hintMove.from, to: hintMove.to, color: '#22c55e' }] as BoardArrow[])
+                      : []
+                  }
                   pieceSet={pieceSet}
                   boardTheme={boardTheme}
                   customLegalMoves={
@@ -771,6 +867,16 @@ export function App() {
                     >
                       <RotateCcw size={15} /> New Game
                     </button>
+                    {!gameOverText && (
+                      <button
+                        className={`btn-ghost ${hintMove ? 'active' : ''}`}
+                        onClick={handleGetHint}
+                        disabled={engineThinking || hintLoading || currentTurn !== userColor}
+                        title="Show best possible move"
+                      >
+                        <Lightbulb size={15} /> {hintLoading ? '...' : 'Hint'}
+                      </button>
+                    )}
                     <button
                       className="btn-ghost"
                       onClick={handleUndo}
@@ -796,6 +902,20 @@ export function App() {
                       </button>
                     )}
                   </div>
+
+                  {hintMove && !gameOverText && (
+                    <div className="hint-banner">
+                      <Lightbulb size={15} />
+                      <span>
+                        Best move: <strong>{hintMove.san}</strong>
+                        {hintMove.mateIn !== undefined && hintMove.mateIn !== null
+                          ? ` (Mate in ${Math.abs(hintMove.mateIn)})`
+                          : hintMove.evalCp !== undefined
+                          ? ` (${hintMove.evalCp >= 0 ? '+' : ''}${(hintMove.evalCp / 100).toFixed(1)})`
+                          : ''}
+                      </span>
+                    </div>
+                  )}
 
                   {!isVariant && (gameOverText || moves.length >= 4) && (
                     <button
@@ -902,6 +1022,7 @@ export function App() {
           <MultiplayerView
             pieceSet={pieceSet}
             boardTheme={boardTheme}
+            initialRoomCode={initialRoomCode}
             onReviewGame={(opts) => triggerReview({ ...opts, returnTab: 'multiplayer' })}
           />
         )}
@@ -910,6 +1031,8 @@ export function App() {
           <WorldFinalsView
             pieceSet={pieceSet}
             boardTheme={boardTheme}
+            initialFinalId={initialFinal.id}
+            initialPly={initialFinal.ply}
             onReviewGame={(opts) => triggerReview({ ...opts, returnTab: 'finals' })}
           />
         )}
@@ -921,6 +1044,7 @@ export function App() {
             pieceSet={pieceSet}
             boardTheme={boardTheme}
             initialCustomScenario={customScenario}
+            onOpenImport={() => setShowImportModal(true)}
           />
         )}
 
@@ -939,12 +1063,38 @@ export function App() {
               setCustomScenario({ fen, bestUci, bestSan, playedSan });
               setActiveTab('trainer');
             }}
+            onPlayOutPosition={(fen, pColor) => {
+              thinkingRef.current = false;
+              setEngineThinking(false);
+              setVariantId('standard');
+              setUserColor(pColor);
+              setChess(new Chess(fen));
+              setMoves([]);
+              setLastMove(null);
+              setEvalCp(0);
+              setMateIn(null);
+              setResigned(false);
+              setSideTab('game');
+              setActiveTab('computer');
+            }}
           />
         )}
       </main>
 
       {showAuthModal && (
         <AuthModal onClose={() => setShowAuthModal(false)} onSuccess={handleAuthSuccess} />
+      )}
+      {showImportModal && (
+        <ImportModal
+          onClose={() => setShowImportModal(false)}
+          onAnalyzeImported={(parsed) => {
+            setShowImportModal(false);
+            triggerReview({
+              ...parsed,
+              returnTab: 'trainer'
+            });
+          }}
+        />
       )}
     </div>
   );

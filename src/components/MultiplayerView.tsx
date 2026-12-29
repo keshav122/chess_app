@@ -14,6 +14,14 @@ import {
 } from 'lucide-react';
 import { ChessBoard, BoardThemeId } from './ChessBoard';
 import { PieceSetId } from './ChessPieceSvg';
+import {
+  VARIANTS,
+  VariantId,
+  VariantGameState,
+  getVariantMeta,
+  variantStateToFen,
+  getLegalVariantMoves
+} from '../engine/variants';
 import { getOrCreatePlayerId, getPlayerName, setPlayerName } from '../services/profileService';
 import { playChessSound } from '../utils/sound';
 
@@ -21,12 +29,14 @@ interface OpenRoom {
   roomId: string;
   hostName: string;
   timeControl: { label: string; minutes: number; increment: number };
+  variantId?: VariantId;
   hostColorPref: string;
 }
 
 interface MultiplayerViewProps {
   pieceSet?: PieceSetId;
   boardTheme?: BoardThemeId;
+  initialRoomCode?: string;
   onReviewGame: (opts: {
     moves: string[];
     whiteName: string;
@@ -53,6 +63,7 @@ function formatClock(ms: number): string {
 export const MultiplayerView: React.FC<MultiplayerViewProps> = ({
   pieceSet = 'classic',
   boardTheme = 'green',
+  initialRoomCode = '',
   onReviewGame
 }) => {
   const wsRef = useRef<WebSocket | null>(null);
@@ -62,9 +73,10 @@ export const MultiplayerView: React.FC<MultiplayerViewProps> = ({
   const [nickname, setNickname] = useState(() => getPlayerName());
 
   const [selectedTc, setSelectedTc] = useState(TIME_CONTROLS[2]);
+  const [selectedVariant, setSelectedVariant] = useState<VariantId>('standard');
   const [colorPref, setColorPref] = useState<'random' | 'w' | 'b'>('random');
   const [isPublicRoom, setIsPublicRoom] = useState(true);
-  const [joinCode, setJoinCode] = useState('');
+  const [joinCode, setJoinCode] = useState(initialRoomCode);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
 
   // Active match state
@@ -72,6 +84,8 @@ export const MultiplayerView: React.FC<MultiplayerViewProps> = ({
   const [waitingRoomId, setWaitingRoomId] = useState<string | null>(null);
   const [quickMatching, setQuickMatching] = useState(false);
 
+  const [activeVariantId, setActiveVariantId] = useState<VariantId>('standard');
+  const [variantState, setVariantState] = useState<VariantGameState | null>(null);
   const [yourColor, setYourColor] = useState<'w' | 'b'>('w');
   const [opponentName, setOpponentName] = useState('Opponent');
   const [chess, setChess] = useState(() => new Chess());
@@ -138,10 +152,13 @@ export const MultiplayerView: React.FC<MultiplayerViewProps> = ({
         case 'quick_match_cancelled':
           setQuickMatching(false);
           break;
-        case 'game_start':
+        case 'game_start': {
+          const vId: VariantId = msg.variantId || 'standard';
           setWaitingRoomId(null);
           setQuickMatching(false);
           setRoomId(msg.roomId);
+          setActiveVariantId(vId);
+          setVariantState(msg.variantState || null);
           setYourColor(msg.yourColor);
           setOpponentName(msg.opponent?.name || 'Opponent');
           setChess(new Chess());
@@ -155,27 +172,27 @@ export const MultiplayerView: React.FC<MultiplayerViewProps> = ({
           setDisplayClocks({ w: msg.clocks.w, b: msg.clocks.b });
           playChessSound('move');
           break;
+        }
         case 'move_made': {
-          setChess((prev) => {
-            const next = new Chess(prev.fen());
-            const m = next.move(msg.move);
-            if (m) {
-              setLastMove({ from: m.from, to: m.to });
-              setMoves((old) => [...old, m.san]);
-              playChessSound(m.captured ? 'capture' : next.inCheck() ? 'check' : 'move');
-              if (next.isGameOver()) {
-                if (next.isCheckmate()) {
-                  setGameOverText(
-                    next.turn() === 'w' ? 'Black wins by Checkmate' : 'White wins by Checkmate'
-                  );
-                } else {
-                  setGameOverText('Game Drawn');
-                }
-                playChessSound('gameover');
-              }
+          if (msg.variantId && msg.variantId !== 'standard' && msg.variantState) {
+            setVariantState(msg.variantState);
+            if (msg.move?.from && msg.move?.to) {
+              setLastMove({ from: msg.move.from, to: msg.move.to });
             }
-            return next;
-          });
+            setMoves(msg.variantState.moves || []);
+            playChessSound(msg.variantState.inCheck ? 'check' : 'move');
+          } else {
+            setChess((prev) => {
+              const next = new Chess(prev.fen());
+              const m = next.move(msg.move);
+              if (m) {
+                setLastMove({ from: m.from, to: m.to });
+                setMoves((old) => [...old, m.san]);
+                playChessSound(m.captured ? 'capture' : next.inCheck() ? 'check' : 'move');
+              }
+              return next;
+            });
+          }
           if (msg.clocks) {
             setClocks(msg.clocks);
             setDisplayClocks({ w: msg.clocks.w, b: msg.clocks.b });
@@ -244,8 +261,16 @@ export const MultiplayerView: React.FC<MultiplayerViewProps> = ({
 
   const handleMove = (from: string, to: string, promotion?: string) => {
     if (!roomId || gameOverText) return false;
-    if (chess.turn() !== yourColor) return false;
 
+    if (activeVariantId !== 'standard' && variantState) {
+      if (variantState.turn !== yourColor) return false;
+      const legal = getLegalVariantMoves(variantState, from);
+      if (!legal.some((m) => m.to === to)) return false;
+      sendWs({ type: 'move', move: { from, to, promotion } });
+      return true;
+    }
+
+    if (chess.turn() !== yourColor) return false;
     const test = new Chess(chess.fen());
     const m = test.move({ from, to, promotion });
     if (!m) return false;
@@ -268,6 +293,11 @@ export const MultiplayerView: React.FC<MultiplayerViewProps> = ({
   const whiteName = yourColor === 'w' ? `${nickname} (You)` : opponentName;
   const blackName = yourColor === 'b' ? `${nickname} (You)` : opponentName;
 
+  const isVariantMatch = activeVariantId !== 'standard' && variantState !== null;
+  const activeFen = isVariantMatch && variantState ? variantStateToFen(variantState) : chess.fen();
+  const activeTurn = isVariantMatch && variantState ? variantState.turn : chess.turn();
+  const activePieceSet: PieceSetId = isVariantMatch ? 'royal' : pieceSet;
+
   if (roomId) {
     return (
       <div className="mp-game-layout">
@@ -282,13 +312,23 @@ export const MultiplayerView: React.FC<MultiplayerViewProps> = ({
           </div>
 
           <ChessBoard
-            fen={chess.fen()}
+            fen={activeFen}
             orientation={yourColor}
-            interactive={!gameOverText && chess.turn() === yourColor}
+            interactive={!gameOverText && activeTurn === yourColor}
             allowedColor={yourColor}
             lastMove={lastMove}
-            pieceSet={pieceSet}
+            pieceSet={activePieceSet}
             boardTheme={boardTheme}
+            customLegalMoves={
+              isVariantMatch && variantState
+                ? (sq) =>
+                    getLegalVariantMoves(variantState, sq).map((m) => ({
+                      to: m.to,
+                      captured: Boolean(m.captured)
+                    }))
+                : undefined
+            }
+            customInCheck={isVariantMatch && variantState ? variantState.inCheck : undefined}
             onMove={handleMove}
           />
 
@@ -305,11 +345,18 @@ export const MultiplayerView: React.FC<MultiplayerViewProps> = ({
         <div className="mp-side-col">
           <div className="panel-card">
             <div className="mp-room-header">
-              <span>Room: <strong>{roomId}</strong></span>
+              <span>
+                Room: <strong>{roomId}</strong>
+                {isVariantMatch && (
+                  <span className="variant-pill" style={{ marginLeft: 8 }}>
+                    {getVariantMeta(activeVariantId).name}
+                  </span>
+                )}
+              </span>
               <span className="turn-pill">
                 {gameOverText
                   ? gameOverText
-                  : chess.turn() === yourColor
+                  : activeTurn === yourColor
                   ? 'Your Turn'
                   : `${opponentName}'s Turn`}
               </span>
@@ -356,7 +403,7 @@ export const MultiplayerView: React.FC<MultiplayerViewProps> = ({
                   <button className="btn-primary-xs" onClick={() => sendWs({ type: 'rematch_request' })}>
                     <RotateCcw size={14} /> {rematchOffered ? 'Accept Rematch' : 'Rematch'}
                   </button>
-                  {moves.length > 0 && (
+                  {moves.length > 0 && !isVariantMatch && (
                     <button
                       className="btn-accent-sm"
                       onClick={() =>
@@ -481,6 +528,21 @@ export const MultiplayerView: React.FC<MultiplayerViewProps> = ({
           </div>
 
           <label className="field-label" style={{ marginTop: 14 }}>
+            Game Version
+          </label>
+          <div className="pill-group">
+            {VARIANTS.map((v) => (
+              <button
+                key={v.id}
+                className={`pill-btn ${selectedVariant === v.id ? 'active' : ''}`}
+                onClick={() => setSelectedVariant(v.id)}
+              >
+                {v.name}
+              </button>
+            ))}
+          </div>
+
+          <label className="field-label" style={{ marginTop: 14 }}>
             Your Side
           </label>
           <div className="pill-group">
@@ -517,6 +579,7 @@ export const MultiplayerView: React.FC<MultiplayerViewProps> = ({
                 sendWs({
                   type: 'create_room',
                   timeControl: selectedTc,
+                  variantId: selectedVariant,
                   color: colorPref,
                   isPublic: isPublicRoom
                 })
@@ -529,7 +592,7 @@ export const MultiplayerView: React.FC<MultiplayerViewProps> = ({
               onClick={() =>
                 quickMatching
                   ? sendWs({ type: 'cancel_quick_match' })
-                  : sendWs({ type: 'quick_match', timeControl: selectedTc })
+                  : sendWs({ type: 'quick_match', timeControl: selectedTc, variantId: selectedVariant })
               }
             >
               <Zap size={16} /> {quickMatching ? 'Cancel Quick Match...' : 'Quick Match'}
@@ -544,9 +607,13 @@ export const MultiplayerView: React.FC<MultiplayerViewProps> = ({
               <div className="waiting-actions">
                 <button
                   className="btn-ghost"
-                  onClick={() => navigator.clipboard?.writeText(waitingRoomId)}
+                  onClick={() =>
+                    navigator.clipboard?.writeText(
+                      `${window.location.origin}${window.location.pathname}?room=${waitingRoomId}`
+                    )
+                  }
                 >
-                  <Copy size={14} /> Copy Code
+                  <Copy size={14} /> Copy Invite Link
                 </button>
                 <button
                   className="btn-danger-ghost"
@@ -595,7 +662,7 @@ export const MultiplayerView: React.FC<MultiplayerViewProps> = ({
                   <div>
                     <strong>{r.hostName}</strong>
                     <div className="muted-text" style={{ fontSize: 12 }}>
-                      {r.timeControl.label} • Code: {r.roomId}
+                      {getVariantMeta(r.variantId || 'standard').name} • {r.timeControl.label} • Code: {r.roomId}
                     </div>
                   </div>
                   <button
