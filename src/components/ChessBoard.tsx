@@ -10,6 +10,13 @@ export interface BoardArrow {
   color: string;
 }
 
+export interface SquareSelectInfo {
+  square: string;
+  piece: { type: 'p' | 'n' | 'b' | 'r' | 'q' | 'k'; color: 'w' | 'b' } | null;
+  isOwnPiece: boolean;
+  isOpponentPiece: boolean;
+}
+
 interface ChessBoardProps {
   fen: string;
   orientation?: 'w' | 'b';
@@ -22,6 +29,7 @@ interface ChessBoardProps {
   customLegalMoves?: (fromSq: string) => { to: string; captured: boolean }[];
   customInCheck?: boolean;
   onMove?: (from: string, to: string, promotion?: string) => boolean | void;
+  onSquareSelect?: (info: SquareSelectInfo) => void;
 }
 
 const FILES = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'];
@@ -46,7 +54,8 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
   boardTheme = 'green',
   customLegalMoves,
   customInCheck,
-  onMove
+  onMove,
+  onSquareSelect
 }) => {
   const [selectedSq, setSelectedSq] = useState<string | null>(null);
   const [dragFrom, setDragFrom] = useState<string | null>(null);
@@ -130,6 +139,7 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
     if (selectedSq) {
       if (selectedSq === sq) {
         setSelectedSq(null);
+        onSquareSelect?.({ square: sq, piece: null, isOwnPiece: false, isOpponentPiece: false });
         return;
       }
       if (legalTargets.has(sq)) {
@@ -141,8 +151,28 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
     const piece = chess.get(sq as Square);
     if (piece && canControlPiece(piece.color)) {
       setSelectedSq(sq);
+      onSquareSelect?.({
+        square: sq,
+        piece: { type: piece.type, color: piece.color },
+        isOwnPiece: true,
+        isOpponentPiece: false
+      });
+    } else if (piece) {
+      setSelectedSq(null);
+      onSquareSelect?.({
+        square: sq,
+        piece: { type: piece.type, color: piece.color },
+        isOwnPiece: false,
+        isOpponentPiece: true
+      });
     } else {
       setSelectedSq(null);
+      onSquareSelect?.({
+        square: sq,
+        piece: null,
+        isOwnPiece: false,
+        isOpponentPiece: false
+      });
     }
   };
 

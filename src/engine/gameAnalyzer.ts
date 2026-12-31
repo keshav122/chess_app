@@ -683,3 +683,251 @@ export async function analyzeGame(
     scenarios
   };
 }
+
+export interface CandidateMoveFeedback {
+  valid: boolean;
+  error?: string;
+  san?: string;
+  uci?: string;
+  from?: string;
+  to?: string;
+  promotion?: string;
+  quality?: MoveQuality;
+  evalAfterCp?: number;
+  mateAfter?: number | null;
+  bestMoveSan?: string;
+  bestMoveUci?: string;
+  evalLossCp?: number;
+  summary?: string;
+  details?: string;
+}
+
+const PIECE_WORDS: Record<string, string> = {
+  knight: 'n',
+  horse: 'n',
+  bishop: 'b',
+  rook: 'r',
+  queen: 'q',
+  king: 'k',
+  pawn: 'p'
+};
+
+/**
+ * Parse a user-entered move in SAN, UCI/coordinates (e.g. e2e4, g1-f3),
+ * or simple natural language (e.g. "knight to f3", "castle kingside").
+ */
+export function parseUserMoveInput(fen: string, rawInput: string) {
+  const chess = new Chess(fen);
+  const legalMoves = chess.moves({ verbose: true });
+  const trimmed = rawInput.trim();
+  if (!trimmed) return null;
+
+  const cleanedSan = trimmed.replace(/[+#!?]+$/g, '').trim();
+
+  // 1. Exact SAN or case-insensitive SAN
+  const exactSan = legalMoves.find((m) => m.san.replace(/[+#!?]+$/g, '') === cleanedSan);
+  if (exactSan) return exactSan;
+
+  const lower = cleanedSan.toLowerCase();
+
+  // Castling shortcuts
+  if (lower === '0-0' || lower === 'o-o' || lower === 'castle' || lower === 'castle kingside' || lower === 'castle short') {
+    const kCastle = legalMoves.find((m) => m.flags.includes('k'));
+    if (kCastle) return kCastle;
+  }
+  if (lower === '0-0-0' || lower === 'o-o-o' || lower === 'castle queenside' || lower === 'castle long') {
+    const qCastle = legalMoves.find((m) => m.flags.includes('q'));
+    if (qCastle) return qCastle;
+  }
+
+  // Case-insensitive SAN (skip ambiguous pawn/bishop like b4 vs B4 only if exact piece uppercase wasn't given)
+  const ciSanMatches = legalMoves.filter(
+    (m) => m.san.replace(/[+#!?]+$/g, '').toLowerCase() === lower
+  );
+  if (ciSanMatches.length === 1) return ciSanMatches[0];
+
+  // 2. Coordinate / UCI format: e2e4, e2-e4, e2 to e4, e7e8q
+  const coordMatch = lower.match(/^([a-h][1-8])\s*(?:-|to|\s)?\s*([a-h][1-8])\s*([qrbn])?$/);
+  if (coordMatch) {
+    const [, from, to, promo] = coordMatch;
+    const coordHit = legalMoves.find(
+      (m) => m.from === from && m.to === to && (!promo || m.promotion === promo)
+    );
+    if (coordHit) return coordHit;
+  }
+
+  // 3. Natural language like "knight to f3", "bishop takes c4", "pawn e4"
+  const natMatch = lower.match(
+    /^(knight|horse|bishop|rook|queen|king|pawn)\s+(?:to|takes|captures|x|on)?\s*([a-h][1-8])$/
+  );
+  if (natMatch) {
+    const pieceType = PIECE_WORDS[natMatch[1]];
+    const targetSq = natMatch[2];
+    const natMatches = legalMoves.filter((m) => m.piece === pieceType && m.to === targetSq);
+    if (natMatches.length === 1) return natMatches[0];
+  }
+
+  return null;
+}
+
+const PIECE_LETTER_NAMES: Record<string, string> = {
+  K: 'King',
+  Q: 'Queen',
+  R: 'Rook',
+  B: 'Bishop',
+  N: 'Knight'
+};
+
+function detectOutOfBoundsIntent(rawInput: string): string | null {
+  const trimmed = rawInput.trim();
+  const natOob = trimmed
+    .toLowerCase()
+    .match(/^(knight|horse|bishop|rook|queen|king|pawn)\s+(?:to|takes|captures|x|on|at)?\s*([a-z]\d+)$/);
+  if (natOob && !/^[a-h][1-8]$/.test(natOob[2])) {
+    const pieceLabel = natOob[1] === 'horse' ? 'Knight' : natOob[1][0].toUpperCase() + natOob[1].slice(1);
+    return `Understood "${pieceLabel} to ${natOob[2]}", but ${natOob[2]} is off the board! Chess squares run from a1 to h8 (files a–h, ranks 1–8).`;
+  }
+
+  const sanOob = trimmed.replace(/[+#!?]+$/g, '').match(/^([KQRBN])?[a-h]?x?([a-z]\d+)$/);
+  if (sanOob && !/^[a-h][1-8]$/.test(sanOob[2])) {
+    const pieceLabel = sanOob[1] ? PIECE_LETTER_NAMES[sanOob[1]] : 'Pawn';
+    return `Understood "${pieceLabel} to ${sanOob[2]}", but ${sanOob[2]} is off the board! Chess squares run from a1 to h8 (files a–h, ranks 1–8).`;
+  }
+
+  return null;
+}
+
+/**
+ * Evaluate a user's proposed move against the current board position and
+ * return human-readable tactical/positional feedback.
+ */
+export async function evaluateCandidateMove(
+  fen: string,
+  rawInput: string,
+  ply: number
+): Promise<CandidateMoveFeedback> {
+  const chessBefore = new Chess(fen);
+  const parsed = parseUserMoveInput(fen, rawInput);
+
+  if (!parsed) {
+    const oobMsg = detectOutOfBoundsIntent(rawInput);
+    if (oobMsg) {
+      return { valid: false, error: oobMsg };
+    }
+    const inCheckNote = chessBefore.inCheck() ? 'Your king is in check. ' : '';
+    return {
+      valid: false,
+      error: `${inCheckNote}"${rawInput.trim()}" is not a legal move here. Try PGN/SAN (e.g. Nf3, e4, Qxe4, Rad1, O-O) or squares (e.g. g1f3).`
+    };
+  }
+
+  const color = chessBefore.turn();
+  const userUci = `${parsed.from}${parsed.to}${parsed.promotion || ''}`;
+  const evalBefore = await stockfish.evaluatePosition(fen, 12, 300);
+  const bestMoveUci = evalBefore.bestMoveUci || userUci;
+  const bestMoveSan = uciToSan(fen, bestMoveUci);
+
+  const chessAfter = new Chess(fen);
+  const executed = chessAfter.move({
+    from: parsed.from,
+    to: parsed.to,
+    promotion: parsed.promotion
+  });
+  if (!executed) {
+    return { valid: false, error: 'Could not apply that move to the board.' };
+  }
+
+  if (chessAfter.isCheckmate()) {
+    return {
+      valid: true,
+      san: executed.san,
+      uci: userUci,
+      from: executed.from,
+      to: executed.to,
+      promotion: executed.promotion,
+      quality: 'brilliant',
+      evalAfterCp: color === 'w' ? 10000 : -10000,
+      mateAfter: color === 'w' ? 1 : -1,
+      bestMoveSan: executed.san,
+      bestMoveUci: userUci,
+      evalLossCp: 0,
+      summary: 'Checkmate!',
+      details: `${executed.san} delivers immediate checkmate!`
+    };
+  }
+
+  if (userUci === bestMoveUci) {
+    return {
+      valid: true,
+      san: executed.san,
+      uci: userUci,
+      from: executed.from,
+      to: executed.to,
+      promotion: executed.promotion,
+      quality: 'best',
+      evalAfterCp: evalBefore.evalCp,
+      mateAfter: evalBefore.mateIn,
+      bestMoveSan,
+      bestMoveUci,
+      evalLossCp: 0,
+      summary: 'Top engine choice!',
+      details: explainGoodMove(fen, userUci, color, ply, evalBefore.mateIn)
+    };
+  }
+
+  const fenAfter = chessAfter.fen();
+  const evalAfter = await stockfish.evaluatePosition(fenAfter, 11, 280);
+  const wpBefore = cpToWinProb(evalBefore.evalCp, evalBefore.mateIn, color);
+  const wpAfter = cpToWinProb(evalAfter.evalCp, evalAfter.mateIn, color);
+  const winProbLoss = Math.max(0, wpBefore - wpAfter);
+
+  const sign = color === 'w' ? 1 : -1;
+  const evalLossCp = Math.max(0, (evalBefore.evalCp - evalAfter.evalCp) * sign);
+  const quality = classifyMoveByWdl(winProbLoss, false, false);
+
+  let summary = 'Solid move';
+  let details = '';
+
+  if (quality === 'best' || quality === 'good') {
+    summary = quality === 'best' ? 'Strong choice!' : 'Good move';
+    const base = explainGoodMove(fen, userUci, color, ply, evalAfter.mateIn);
+    details =
+      bestMoveSan && bestMoveSan !== executed.san
+        ? `${base} (${bestMoveSan} is also a top option here.)`
+        : base;
+  } else {
+    summary =
+      quality === 'blunder'
+        ? 'Careful — this looks like a blunder'
+        : quality === 'mistake'
+        ? 'This looks like a mistake'
+        : 'Slight inaccuracy';
+    details = explainBlunder(
+      fen,
+      fenAfter,
+      executed,
+      color,
+      evalLossCp,
+      evalBefore.mateIn,
+      evalAfter,
+      bestMoveSan
+    );
+  }
+
+  return {
+    valid: true,
+    san: executed.san,
+    uci: userUci,
+    from: executed.from,
+    to: executed.to,
+    promotion: executed.promotion,
+    quality,
+    evalAfterCp: evalAfter.evalCp,
+    mateAfter: evalAfter.mateIn,
+    bestMoveSan,
+    bestMoveUci,
+    evalLossCp,
+    summary,
+    details
+  };
+}

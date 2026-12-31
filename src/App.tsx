@@ -18,9 +18,16 @@ import {
   ChevronRight,
   Palette,
   Download,
-  Lightbulb
+  Lightbulb,
+  Landmark,
+  Clock,
+  Zap,
+  Timer,
+  Infinity as InfinityIcon,
+  MessageSquare,
+  BellOff
 } from 'lucide-react';
-import { ChessBoard, BoardThemeId, BoardArrow } from './components/ChessBoard';
+import { ChessBoard, BoardThemeId, BoardArrow, SquareSelectInfo } from './components/ChessBoard';
 import { PieceSetId, ChessPieceSvg } from './components/ChessPieceSvg';
 import { EvalBar } from './components/EvalBar';
 import { ReviewView } from './components/ReviewView';
@@ -29,9 +36,15 @@ import { WorldFinalsView } from './components/WorldFinalsView';
 import { MultiplayerView } from './components/MultiplayerView';
 import { AuthModal } from './components/AuthModal';
 import { ImportModal } from './components/ImportModal';
+import { ThinkingCoachCard } from './components/ThinkingCoachCard';
 import { DIFFICULTIES, DifficultyId, getDifficulty } from './engine/difficulties';
 import { stockfish, uciToSan } from './engine/stockfishService';
-import { analyzeGame, GameAnalysisResult } from './engine/gameAnalyzer';
+import {
+  analyzeGame,
+  GameAnalysisResult,
+  evaluateCandidateMove,
+  CandidateMoveFeedback
+} from './engine/gameAnalyzer';
 import {
   VARIANTS,
   VariantId,
@@ -47,8 +60,33 @@ import { fetchProfile, PlayerProfile, saveMatchResult } from './services/profile
 import { AuthUser, getStoredUser, logoutAccount, verifySession } from './services/authService';
 import { playChessSound } from './utils/sound';
 
-type TabId = 'computer' | 'multiplayer' | 'finals' | 'trainer' | 'review';
+type TabId = 'computer' | 'variants' | 'multiplayer' | 'finals' | 'trainer' | 'review';
 type SidePanelTab = 'game' | 'setup';
+type PlayTimeControlId = 'ten_min' | 'rapid' | 'blitz' | 'untimed';
+
+interface PlayTimeControl {
+  id: PlayTimeControlId;
+  label: string;
+  sub: string;
+  minutes: number;
+  incrementSec: number;
+}
+
+const PLAY_TIME_CONTROLS: PlayTimeControl[] = [
+  { id: 'ten_min', label: '10 Min', sub: '10+0', minutes: 10, incrementSec: 0 },
+  { id: 'rapid', label: 'Rapid', sub: '15+10', minutes: 15, incrementSec: 10 },
+  { id: 'blitz', label: 'Blitz', sub: '5+0', minutes: 5, incrementSec: 0 },
+  { id: 'untimed', label: 'Untimed', sub: 'No clock', minutes: 0, incrementSec: 0 }
+];
+
+const ANCIENT_VARIANTS = VARIANTS.filter((v) => v.id !== 'standard');
+
+function formatClock(ms: number): string {
+  const totalSec = Math.max(0, Math.ceil(ms / 1000));
+  const m = Math.floor(totalSec / 60);
+  const s = totalSec % 60;
+  return `${m}:${s.toString().padStart(2, '0')}`;
+}
 
 const PIECE_VALUES: Record<string, number> = { p: 1, n: 3, b: 3, r: 5, q: 9 };
 
@@ -104,9 +142,16 @@ export function App() {
   const [showAppearance, setShowAppearance] = useState(false);
 
   // Play vs Computer / Variant state
-  const [variantId, setVariantId] = useState<VariantId>('standard');
+  const [ancientVariantId, setAncientVariantId] = useState<Exclude<VariantId, 'standard'>>('chaturanga');
   const [difficulty, setDifficulty] = useState<DifficultyId>('medium');
   const [userColor, setUserColor] = useState<'w' | 'b'>('w');
+  const [timeControlId, setTimeControlId] = useState<PlayTimeControlId>('ten_min');
+  const [clocks, setClocks] = useState<{ w: number; b: number }>({
+    w: 10 * 60_000,
+    b: 10 * 60_000
+  });
+  const [flaggedWinner, setFlaggedWinner] = useState<'w' | 'b' | null>(null);
+  const [playStarted, setPlayStarted] = useState(false);
 
   // Standard chess state
   const [chess, setChess] = useState<Chess>(() => new Chess());
@@ -132,6 +177,25 @@ export function App() {
   } | null>(null);
   const [hintLoading, setHintLoading] = useState(false);
   const thinkingRef = useRef(false);
+
+  // 30s Thinking Coach prompt state
+  const [coachPromptEnabled, setCoachPromptEnabled] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem('shatranj_move_coach_enabled');
+      return saved === null ? true : saved === 'true';
+    } catch {
+      return true;
+    }
+  });
+  const [coachPromptOpen, setCoachPromptOpen] = useState(false);
+  const [coachMoveInput, setCoachMoveInput] = useState('');
+  const [coachEvaluating, setCoachEvaluating] = useState(false);
+  const [coachFeedback, setCoachFeedback] = useState<CandidateMoveFeedback | null>(null);
+  const [coachDismissedForPly, setCoachDismissedForPly] = useState<number | null>(null);
+  const [boardSelectionNotice, setBoardSelectionNotice] = useState<{
+    kind: 'own' | 'opponent';
+    text: string;
+  } | null>(null);
 
   // Review state
   const [analyzingPct, setAnalyzingPct] = useState<number | null>(null);
@@ -193,8 +257,14 @@ export function App() {
     }
   }, []);
 
-  const isVariant = variantId !== 'standard';
+  const isVariant = activeTab === 'variants';
+  const variantId: VariantId = isVariant ? ancientVariantId : 'standard';
   const activeVariantMeta = getVariantMeta(variantId);
+  const activeTc = useMemo(
+    () => PLAY_TIME_CONTROLS.find((t) => t.id === timeControlId) || PLAY_TIME_CONTROLS[0],
+    [timeControlId]
+  );
+  const isTimedPlay = activeTab === 'computer' && activeTc.minutes > 0;
 
   const currentFen = useMemo(() => {
     return isVariant ? variantStateToFen(variantState) : chess.fen();
@@ -206,6 +276,9 @@ export function App() {
   const gameOverText = useMemo(() => {
     if (resigned) {
       return userColor === 'w' ? 'Black wins by Resignation' : 'White wins by Resignation';
+    }
+    if (!isVariant && flaggedWinner) {
+      return flaggedWinner === 'w' ? 'White wins on Time' : 'Black wins on Time';
     }
     if (isVariant) {
       if (variantState.status === 'playing') return null;
@@ -225,11 +298,32 @@ export function App() {
     if (chess.isThreefoldRepetition()) return 'Draw by Repetition';
     if (chess.isInsufficientMaterial()) return 'Draw by Insufficient Material';
     return 'Game Drawn';
-  }, [chess, resigned, userColor, isVariant, variantState]);
+  }, [chess, resigned, flaggedWinner, userColor, isVariant, variantState]);
+
+  // Local clock tick for timed Standard Play
+  useEffect(() => {
+    if (!isTimedPlay || moves.length === 0 || gameOverText || resigned) return;
+    let lastTick = Date.now();
+    const timer = window.setInterval(() => {
+      const now = Date.now();
+      const dt = now - lastTick;
+      lastTick = now;
+      const turn = chess.turn();
+      setClocks((prev) => {
+        const nextVal = Math.max(0, prev[turn] - dt);
+        if (nextVal <= 0) {
+          setFlaggedWinner(turn === 'w' ? 'b' : 'w');
+          playChessSound('gameover');
+        }
+        return { ...prev, [turn]: nextVal };
+      });
+    }, 100);
+    return () => window.clearInterval(timer);
+  }, [isTimedPlay, moves.length, gameOverText, resigned, chess]);
 
   // Computer move loop (Standard Stockfish OR Variant AI)
   useEffect(() => {
-    if (activeTab !== 'computer') return;
+    if (activeTab !== 'computer' && activeTab !== 'variants') return;
     if (resigned || gameOverText) return;
     if (currentTurn === userColor) return;
     if (thinkingRef.current) return;
@@ -288,6 +382,13 @@ export function App() {
           setLastMove({ from: m.from, to: m.to });
           setEvalCp(res.evalCp);
           setMateIn(res.mateIn);
+          if (activeTc.minutes > 0 && activeTc.incrementSec > 0) {
+            const movedColor = m.color;
+            setClocks((prev) => ({
+              ...prev,
+              [movedColor]: prev[movedColor] + activeTc.incrementSec * 1000
+            }));
+          }
         }
       }
       thinkingRef.current = false;
@@ -300,17 +401,23 @@ export function App() {
   const startNewComputerGame = (
     newColor: 'w' | 'b' = userColor,
     newDiff: DifficultyId = difficulty,
-    newVariant: VariantId = variantId
+    newVariant: VariantId = variantId,
+    newTcId: PlayTimeControlId = timeControlId
   ) => {
     thinkingRef.current = false;
     setEngineThinking(false);
     setUserColor(newColor);
     setDifficulty(newDiff);
-    setVariantId(newVariant);
     if (newVariant === 'standard') {
+      const tc = PLAY_TIME_CONTROLS.find((t) => t.id === newTcId) || PLAY_TIME_CONTROLS[0];
+      setTimeControlId(newTcId);
+      setClocks({ w: tc.minutes * 60_000, b: tc.minutes * 60_000 });
+      setFlaggedWinner(null);
       setChess(new Chess());
       setMoves([]);
+      setPlayStarted(true);
     } else {
+      setAncientVariantId(newVariant);
       setVariantState(createInitialVariantState(newVariant));
       setVariantHistory([]);
       setPieceSet('royal');
@@ -320,7 +427,119 @@ export function App() {
     setMateIn(null);
     setResigned(false);
     setHintMove(null);
+    setCoachPromptOpen(false);
+    setCoachFeedback(null);
+    setCoachMoveInput('');
+    setCoachDismissedForPly(null);
     setSideTab('game');
+  };
+
+  const resetCoachPrompt = () => {
+    setCoachPromptOpen(false);
+    setCoachFeedback(null);
+    setCoachMoveInput('');
+    setCoachDismissedForPly(null);
+    setBoardSelectionNotice(null);
+  };
+
+  const handleSquareSelect = (info: SquareSelectInfo) => {
+    if (activeTab !== 'computer' || isVariant) {
+      setBoardSelectionNotice(null);
+      return;
+    }
+    if (!info.piece) {
+      setBoardSelectionNotice(null);
+      return;
+    }
+    const pieceNames: Record<string, string> = {
+      p: 'Pawn',
+      n: 'Knight',
+      b: 'Bishop',
+      r: 'Rook',
+      q: 'Queen',
+      k: 'King'
+    };
+    const pName = pieceNames[info.piece.type] || 'Piece';
+    if (info.isOwnPiece) {
+      setBoardSelectionNotice({
+        kind: 'own',
+        text: `${pName} on ${info.square} to ______`
+      });
+      if (coachPromptOpen) {
+        setCoachMoveInput(`${info.square}-`);
+      }
+    } else if (info.isOpponentPiece) {
+      const funnyLines = [
+        `Hands off! You cannot move your opponent's ${pName} on ${info.square}!`,
+        `Nice try! That ${pName} on ${info.square} works for the other side — you can't move it!`,
+        `Sneaky! Trying to command the enemy ${pName} on ${info.square}? Only your own pieces listen to you!`
+      ];
+      const idx = (info.square.charCodeAt(0) + info.square.charCodeAt(1)) % funnyLines.length;
+      setBoardSelectionNotice({
+        kind: 'opponent',
+        text: funnyLines[idx]
+      });
+    }
+  };
+
+  const handleToggleCoachPrompt = (next: boolean) => {
+    setCoachPromptEnabled(next);
+    try {
+      localStorage.setItem('shatranj_move_coach_enabled', String(next));
+    } catch {
+      // ignore storage errors
+    }
+    if (!next) {
+      resetCoachPrompt();
+    }
+  };
+
+  const handleCoachMoveSubmit = async (input: string) => {
+    if (coachEvaluating || isVariant || gameOverText || resigned) return;
+    setCoachEvaluating(true);
+    try {
+      const res = await evaluateCandidateMove(chess.fen(), input, moves.length + 1);
+      setCoachFeedback(res);
+    } finally {
+      setCoachEvaluating(false);
+    }
+  };
+
+  // Prompt after 30s of waiting on user's turn (when toggle is ON)
+  useEffect(() => {
+    if (!coachPromptEnabled) return;
+    if (activeTab !== 'computer') return;
+    if (!playStarted && moves.length === 0) return;
+    if (resigned || gameOverText || engineThinking) return;
+    if (currentTurn !== userColor) return;
+    if (coachPromptOpen || coachDismissedForPly === moves.length) return;
+
+    const timer = window.setTimeout(() => {
+      setCoachPromptOpen(true);
+    }, 30_000);
+
+    return () => window.clearTimeout(timer);
+  }, [
+    coachPromptEnabled,
+    activeTab,
+    playStarted,
+    moves.length,
+    resigned,
+    gameOverText,
+    engineThinking,
+    currentTurn,
+    userColor,
+    coachPromptOpen,
+    coachDismissedForPly
+  ]);
+
+  const handleSelectTimeControl = (tcId: PlayTimeControlId) => {
+    setTimeControlId(tcId);
+    if (moves.length === 0) {
+      const tc = PLAY_TIME_CONTROLS.find((t) => t.id === tcId) || PLAY_TIME_CONTROLS[0];
+      setClocks({ w: tc.minutes * 60_000, b: tc.minutes * 60_000 });
+      setFlaggedWinner(null);
+    }
   };
 
   const handleGetHint = async () => {
@@ -359,6 +578,7 @@ export function App() {
     if (resigned || gameOverText || engineThinking) return false;
     if (currentTurn !== userColor) return false;
     setHintMove(null);
+    resetCoachPrompt();
 
     if (isVariant) {
       const legal = getLegalVariantMoves(variantState, from);
@@ -398,12 +618,20 @@ export function App() {
     setChess(next);
     setMoves((prev) => [...prev, m.san]);
     setLastMove({ from: m.from, to: m.to });
+    setPlayStarted(true);
+    if (isTimedPlay && activeTc.incrementSec > 0) {
+      setClocks((prev) => ({
+        ...prev,
+        [m.color]: prev[m.color] + activeTc.incrementSec * 1000
+      }));
+    }
     return true;
   };
 
   const handleUndo = () => {
     if (engineThinking || activeMoves.length === 0 || resigned) return;
     setHintMove(null);
+    resetCoachPrompt();
 
     if (isVariant) {
       const stepsBack = variantState.turn === userColor ? 2 : 1;
@@ -550,10 +778,23 @@ export function App() {
           <nav className="rail-nav">
             <button
               className={`rail-link ${activeTab === 'computer' ? 'active' : ''}`}
-              onClick={() => setActiveTab('computer')}
+              onClick={() => {
+                setActiveTab('computer');
+                setPieceSet('classic');
+              }}
             >
               <Swords size={18} />
               <span>Play</span>
+            </button>
+            <button
+              className={`rail-link ${activeTab === 'variants' ? 'active' : ''}`}
+              onClick={() => {
+                setActiveTab('variants');
+                setPieceSet('royal');
+              }}
+            >
+              <Landmark size={18} />
+              <span>Ancient Chess</span>
             </button>
             <button
               className={`rail-link ${activeTab === 'multiplayer' ? 'active' : ''}`}
@@ -689,7 +930,7 @@ export function App() {
           </div>
         )}
 
-        {activeTab === 'computer' && (
+        {(activeTab === 'computer' || activeTab === 'variants') && (
           <div className="cc-play-layout">
             {/* Board Stage */}
             <div className="board-stage">
@@ -727,6 +968,17 @@ export function App() {
                 </div>
                 <div className="cc-player-right">
                   {engineThinking && <span className="thinking-pill">Thinking...</span>}
+                  {isTimedPlay && (
+                    <span
+                      className={`clock-pill ${
+                        moves.length > 0 && currentTurn === topColor && !gameOverText ? 'active' : ''
+                      } ${
+                        (topColor === 'w' ? clocks.w : clocks.b) <= 30_000 ? 'low' : ''
+                      }`}
+                    >
+                      {formatClock(topColor === 'w' ? clocks.w : clocks.b)}
+                    </span>
+                  )}
                 </div>
               </div>
 
@@ -744,6 +996,19 @@ export function App() {
                   arrows={
                     hintMove
                       ? ([{ from: hintMove.from, to: hintMove.to, color: '#22c55e' }] as BoardArrow[])
+                      : coachPromptOpen && coachFeedback?.valid && coachFeedback.from && coachFeedback.to
+                      ? ([
+                          {
+                            from: coachFeedback.from,
+                            to: coachFeedback.to,
+                            color:
+                              coachFeedback.quality === 'blunder' || coachFeedback.quality === 'mistake'
+                                ? '#ef4444'
+                                : coachFeedback.quality === 'inaccuracy'
+                                ? '#f59e0b'
+                                : '#22c55e'
+                          }
+                        ] as BoardArrow[])
                       : []
                   }
                   pieceSet={pieceSet}
@@ -759,6 +1024,7 @@ export function App() {
                   }
                   customInCheck={isVariant ? variantState.inCheck : undefined}
                   onMove={handleUserMove}
+                  onSquareSelect={handleSquareSelect}
                 />
               </div>
 
@@ -785,6 +1051,17 @@ export function App() {
                   </div>
                 </div>
                 <div className="cc-player-right">
+                  {isTimedPlay && (
+                    <span
+                      className={`clock-pill ${
+                        moves.length > 0 && currentTurn === bottomColor && !gameOverText ? 'active' : ''
+                      } ${
+                        (bottomColor === 'w' ? clocks.w : clocks.b) <= 30_000 ? 'low' : ''
+                      }`}
+                    >
+                      {formatClock(bottomColor === 'w' ? clocks.w : clocks.b)}
+                    </span>
+                  )}
                   <span className={`turn-pill ${gameOverText ? 'over' : currentTurn === userColor ? 'yours' : ''}`}>
                     {gameOverText
                       ? gameOverText
@@ -798,221 +1075,460 @@ export function App() {
 
             {/* Contextual Right Sidebar */}
             <aside className="cc-right-panel">
-              <div className="cc-panel-tabs">
-                <button
-                  className={`cc-panel-tab ${sideTab === 'game' ? 'active' : ''}`}
-                  onClick={() => setSideTab('game')}
-                >
-                  <BookOpen size={15} /> Game
-                </button>
-                <button
-                  className={`cc-panel-tab ${sideTab === 'setup' ? 'active' : ''}`}
-                  onClick={() => setSideTab('setup')}
-                >
-                  <SlidersHorizontal size={15} /> Mode & Variants
-                </button>
-              </div>
+              {activeTab === 'computer' ? (
+                !playStarted && moves.length === 0 ? (
+                  <div className="cc-panel-body">
+                    <div className="play-simple-header">
+                      <h3>Play Chess</h3>
+                      <p className="muted-text" style={{ margin: 0, fontSize: 12 }}>
+                        Pick a time control and start playing, or move a piece on the board.
+                      </p>
+                    </div>
 
-              {sideTab === 'game' ? (
-                <div className="cc-panel-body">
-                  {isVariant && (
-                    <div className="variant-info-banner">
-                      <div className="vib-head">
-                        <strong>{activeVariantMeta.name}</strong>
-                        <span className="vib-era">{activeVariantMeta.era}</span>
+                    <div className="setup-section">
+                      <div className="setup-label">Time Control</div>
+                      <div className="tc-grid">
+                        {PLAY_TIME_CONTROLS.map((tc) => {
+                          const Icon =
+                            tc.id === 'blitz'
+                              ? Zap
+                              : tc.id === 'rapid'
+                              ? Timer
+                              : tc.id === 'untimed'
+                              ? InfinityIcon
+                              : Clock;
+                          return (
+                            <button
+                              key={tc.id}
+                              className={`tc-card ${timeControlId === tc.id ? 'active' : ''}`}
+                              onClick={() => handleSelectTimeControl(tc.id)}
+                            >
+                              <div className="tc-card-top">
+                                <Icon size={15} />
+                                <span className="tc-name">{tc.label}</span>
+                              </div>
+                              <span className="tc-sub">{tc.sub}</span>
+                            </button>
+                          );
+                        })}
                       </div>
-                      <p className="vib-desc">{activeVariantMeta.description}</p>
-                      <div className="vib-pieces-grid">
-                        {(['k', 'b', 'q', 'n', 'r', 'p'] as const).map((pt) => (
-                          <div key={pt} className="vib-piece-item" title={activeVariantMeta.pieceNames[pt].move}>
-                            <div className="vib-piece-icon">
-                              <ChessPieceSvg type={pt} color="w" pieceSet={pieceSet} />
-                            </div>
-                            <div>
-                              <div className="vib-piece-name">{activeVariantMeta.pieceNames[pt].name}</div>
-                              <div className="vib-piece-move">{activeVariantMeta.pieceNames[pt].move}</div>
-                            </div>
-                          </div>
+                    </div>
+
+                    <div className="setup-section">
+                      <div className="setup-label">Strength</div>
+                      <div className="difficulty-pills">
+                        {DIFFICULTIES.map((d) => (
+                          <button
+                            key={d.id}
+                            className={`diff-pill ${difficulty === d.id ? 'active' : ''}`}
+                            onClick={() => setDifficulty(d.id)}
+                          >
+                            <span>{d.name}</span>
+                            <span style={{ color: d.badgeColor, fontSize: 11 }}>{d.elo}</span>
+                          </button>
                         ))}
                       </div>
                     </div>
-                  )}
 
-                  {/* 2-Column Move Table (Chess.com style) */}
-                  <div className="cc-moves-box">
-                    {movePairs.length === 0 ? (
-                      <div className="cc-moves-empty">
-                        Make a move on the board, or switch to <strong>Mode & Variants</strong> to play Chaturanga, Shatranj, Makruk, or Grand Elephant!
-                      </div>
-                    ) : (
-                      <table className="cc-moves-table">
-                        <tbody>
-                          {movePairs.map((pair) => (
-                            <tr key={pair.num}>
-                              <td className="move-num">{pair.num}.</td>
-                              <td className="move-cell">{pair.w}</td>
-                              <td className="move-cell">{pair.b || ''}</td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    )}
-                  </div>
-
-                  {/* Quick Actions */}
-                  <div className="cc-actions-bar">
-                    <button
-                      className="btn-primary"
-                      onClick={() => startNewComputerGame(userColor, difficulty, variantId)}
-                    >
-                      <RotateCcw size={15} /> New Game
-                    </button>
-                    {!gameOverText && (
-                      <button
-                        className={`btn-ghost ${hintMove ? 'active' : ''}`}
-                        onClick={handleGetHint}
-                        disabled={engineThinking || hintLoading || currentTurn !== userColor}
-                        title="Show best possible move"
-                      >
-                        <Lightbulb size={15} /> {hintLoading ? '...' : 'Hint'}
-                      </button>
-                    )}
-                    <button
-                      className="btn-ghost"
-                      onClick={handleUndo}
-                      disabled={engineThinking || activeMoves.length === 0 || resigned}
-                      title="Undo move"
-                    >
-                      <Undo2 size={15} />
-                    </button>
-                    <button
-                      className="btn-ghost"
-                      onClick={() => setUserColor((c) => (c === 'w' ? 'b' : 'w'))}
-                      title="Flip board"
-                    >
-                      <FlipVertical2 size={15} />
-                    </button>
-                    {!gameOverText && activeMoves.length > 0 && (
-                      <button
-                        className="btn-danger-ghost"
-                        onClick={() => setResigned(true)}
-                        title="Resign"
-                      >
-                        <Flag size={15} />
-                      </button>
-                    )}
-                  </div>
-
-                  {hintMove && !gameOverText && (
-                    <div className="hint-banner">
-                      <Lightbulb size={15} />
-                      <span>
-                        Best move: <strong>{hintMove.san}</strong>
-                        {hintMove.mateIn !== undefined && hintMove.mateIn !== null
-                          ? ` (Mate in ${Math.abs(hintMove.mateIn)})`
-                          : hintMove.evalCp !== undefined
-                          ? ` (${hintMove.evalCp >= 0 ? '+' : ''}${(hintMove.evalCp / 100).toFixed(1)})`
-                          : ''}
-                      </span>
-                    </div>
-                  )}
-
-                  {!isVariant && (gameOverText || moves.length >= 4) && (
-                    <button
-                      className="btn-review-cta"
-                      onClick={() =>
-                        triggerReview({
-                          moves,
-                          whiteName,
-                          blackName,
-                          resultText: gameOverText || 'In Progress Review',
-                          userColor,
-                          returnTab: 'computer'
-                        })
-                      }
-                    >
-                      <Sparkles size={16} />
-                      {gameOverText ? 'Review Match & Find Mistakes' : 'Analyze Current Game'}
-                    </button>
-                  )}
-
-                  <button
-                    className="cc-switch-variant-link"
-                    onClick={() => setSideTab('setup')}
-                  >
-                    <span>Try Historical Elephant Variants & Bot Levels</span>
-                    <ChevronRight size={15} />
-                  </button>
-                </div>
-              ) : (
-                <div className="cc-panel-body">
-                  <div className="setup-section">
-                    <div className="setup-label">Select Game Version</div>
-                    <div className="variant-list">
-                      {VARIANTS.map((v) => (
+                    <div className="setup-section">
+                      <div className="setup-label">Play As</div>
+                      <div className="pill-group" style={{ width: '100%' }}>
                         <button
-                          key={v.id}
-                          className={`variant-card ${variantId === v.id ? 'active' : ''}`}
+                          className={`pill-btn ${userColor === 'w' ? 'active' : ''}`}
+                          style={{ flex: 1 }}
+                          onClick={() => setUserColor('w')}
+                        >
+                          ⬜ White
+                        </button>
+                        <button
+                          className={`pill-btn ${userColor === 'b' ? 'active' : ''}`}
+                          style={{ flex: 1 }}
+                          onClick={() => setUserColor('b')}
+                        >
+                          ⬛ Black
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="coach-toggle-row">
+                      <div className="coach-toggle-info">
+                        <MessageSquare size={15} />
+                        <div>
+                          <div className="coach-toggle-title">30s Move Coach</div>
+                          <div className="coach-toggle-sub">Ask &amp; review your next move after 30s</div>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={coachPromptEnabled}
+                        className={`coach-switch ${coachPromptEnabled ? 'on' : 'off'}`}
+                        onClick={() => handleToggleCoachPrompt(!coachPromptEnabled)}
+                      >
+                        <span className="coach-switch-knob" />
+                      </button>
+                    </div>
+
+                    <button
+                      className="btn-primary start-game-cta"
+                      onClick={() => startNewComputerGame(userColor, difficulty, 'standard', timeControlId)}
+                    >
+                      <Swords size={16} /> Play {activeTc.label}
+                    </button>
+                  </div>
+                ) : (
+                  <div className="cc-panel-body">
+                    <div className="play-active-bar">
+                      <span className="play-mode-badge">
+                        {activeTc.label} ({activeTc.sub}) • {activeDiff.name}
+                      </span>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                        <button
+                          type="button"
+                          className={`coach-pill-toggle ${coachPromptEnabled ? 'on' : 'off'}`}
+                          onClick={() => handleToggleCoachPrompt(!coachPromptEnabled)}
+                          title={
+                            coachPromptEnabled
+                              ? '30s Move Coach is ON (click to turn off)'
+                              : '30s Move Coach is OFF (click to turn on)'
+                          }
+                          aria-pressed={coachPromptEnabled}
+                        >
+                          {coachPromptEnabled ? <MessageSquare size={12} /> : <BellOff size={12} />}
+                          <span>Coach: {coachPromptEnabled ? 'On' : 'Off'}</span>
+                        </button>
+                        <button
+                          className="btn-ghost"
+                          style={{ padding: '4px 9px', fontSize: 12 }}
                           onClick={() => {
-                            setVariantId(v.id);
-                            if (v.id !== 'standard') setPieceSet('royal');
+                            if (moves.length === 0) setPlayStarted(false);
+                            else startNewComputerGame(userColor, difficulty, 'standard', timeControlId);
+                            setPlayStarted(false);
                           }}
                         >
-                          <div className="vc-top">
-                            <span className="vc-name">{v.name}</span>
-                            <span className="vc-era" style={{ color: v.badgeColor }}>
-                              {v.era}
-                            </span>
-                          </div>
-                          <div className="vc-tag">{v.tagline}</div>
+                          Options
                         </button>
-                      ))}
+                      </div>
                     </div>
-                  </div>
 
-                  <div className="setup-section">
-                    <div className="setup-label">Engine Strength</div>
-                    <div className="difficulty-pills">
-                      {DIFFICULTIES.map((d) => (
+                    <ThinkingCoachCard
+                      open={coachPromptOpen && !gameOverText && !resigned && currentTurn === userColor}
+                      evaluating={coachEvaluating}
+                      moveInput={coachMoveInput}
+                      feedback={coachFeedback}
+                      selectionNotice={boardSelectionNotice}
+                      onMoveInputChange={setCoachMoveInput}
+                      onSubmitMove={handleCoachMoveSubmit}
+                      onPlayMove={(from, to, promo) => {
+                        handleUserMove(from, to, promo);
+                      }}
+                      onDismissForTurn={() => {
+                        setCoachPromptOpen(false);
+                        setCoachDismissedForPly(moves.length);
+                      }}
+                      onDisableForever={() => handleToggleCoachPrompt(false)}
+                    />
+
+                    {!coachPromptOpen && boardSelectionNotice && (
+                      <div className={`tcc-selection-notice ${boardSelectionNotice.kind}`}>
+                        {boardSelectionNotice.text}
+                      </div>
+                    )}
+
+                    <div className="cc-moves-box">
+                      {movePairs.length === 0 ? (
+                        <div className="cc-moves-empty">
+                          Make your first move on the board to begin!
+                        </div>
+                      ) : (
+                        <table className="cc-moves-table">
+                          <tbody>
+                            {movePairs.map((pair) => (
+                              <tr key={pair.num}>
+                                <td className="move-num">{pair.num}.</td>
+                                <td className="move-cell">{pair.w}</td>
+                                <td className="move-cell">{pair.b || ''}</td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      )}
+                    </div>
+
+                    <div className="cc-actions-bar">
+                      <button
+                        className="btn-primary"
+                        onClick={() => startNewComputerGame(userColor, difficulty, 'standard', timeControlId)}
+                      >
+                        <RotateCcw size={15} /> New Game
+                      </button>
+                      {!gameOverText && (
                         <button
-                          key={d.id}
-                          className={`diff-pill ${difficulty === d.id ? 'active' : ''}`}
-                          onClick={() => setDifficulty(d.id)}
+                          className={`btn-ghost ${hintMove ? 'active' : ''}`}
+                          onClick={handleGetHint}
+                          disabled={engineThinking || hintLoading || currentTurn !== userColor}
+                          title="Show best possible move"
                         >
-                          <span>{d.name}</span>
-                          <span style={{ color: d.badgeColor, fontSize: 11 }}>{d.elo}</span>
+                          <Lightbulb size={15} /> {hintLoading ? '...' : 'Hint'}
                         </button>
-                      ))}
-                    </div>
-                  </div>
-
-                  <div className="setup-section">
-                    <div className="setup-label">Play As</div>
-                    <div className="pill-group" style={{ width: '100%' }}>
+                      )}
                       <button
-                        className={`pill-btn ${userColor === 'w' ? 'active' : ''}`}
-                        style={{ flex: 1 }}
-                        onClick={() => setUserColor('w')}
+                        className="btn-ghost"
+                        onClick={handleUndo}
+                        disabled={engineThinking || activeMoves.length === 0 || resigned}
+                        title="Undo move"
                       >
-                        ⬜ White
+                        <Undo2 size={15} />
                       </button>
                       <button
-                        className={`pill-btn ${userColor === 'b' ? 'active' : ''}`}
-                        style={{ flex: 1 }}
-                        onClick={() => setUserColor('b')}
+                        className="btn-ghost"
+                        onClick={() => setUserColor((c) => (c === 'w' ? 'b' : 'w'))}
+                        title="Flip board"
                       >
-                        ⬛ Black
+                        <FlipVertical2 size={15} />
                       </button>
+                      {!gameOverText && activeMoves.length > 0 && (
+                        <button
+                          className="btn-danger-ghost"
+                          onClick={() => setResigned(true)}
+                          title="Resign"
+                        >
+                          <Flag size={15} />
+                        </button>
+                      )}
                     </div>
+
+                    {hintMove && !gameOverText && (
+                      <div className="hint-banner">
+                        <Lightbulb size={15} />
+                        <span>
+                          Best move: <strong>{hintMove.san}</strong>
+                          {hintMove.mateIn !== undefined && hintMove.mateIn !== null
+                            ? ` (Mate in ${Math.abs(hintMove.mateIn)})`
+                            : hintMove.evalCp !== undefined
+                            ? ` (${hintMove.evalCp >= 0 ? '+' : ''}${(hintMove.evalCp / 100).toFixed(1)})`
+                            : ''}
+                        </span>
+                      </div>
+                    )}
+
+                    {(gameOverText || moves.length >= 4) && (
+                      <button
+                        className="btn-review-cta"
+                        onClick={() =>
+                          triggerReview({
+                            moves,
+                            whiteName,
+                            blackName,
+                            resultText: gameOverText || 'In Progress Review',
+                            userColor,
+                            returnTab: 'computer'
+                          })
+                        }
+                      >
+                        <Sparkles size={16} />
+                        {gameOverText ? 'Review Match & Find Mistakes' : 'Analyze Current Game'}
+                      </button>
+                    )}
+                  </div>
+                )
+              ) : (
+                <>
+                  <div className="cc-panel-tabs">
+                    <button
+                      className={`cc-panel-tab ${sideTab === 'game' ? 'active' : ''}`}
+                      onClick={() => setSideTab('game')}
+                    >
+                      <BookOpen size={15} /> Game
+                    </button>
+                    <button
+                      className={`cc-panel-tab ${sideTab === 'setup' ? 'active' : ''}`}
+                      onClick={() => setSideTab('setup')}
+                    >
+                      <SlidersHorizontal size={15} /> Ancient Formats
+                    </button>
                   </div>
 
-                  <button
-                    className="btn-primary start-game-cta"
-                    onClick={() => startNewComputerGame(userColor, difficulty, variantId)}
-                  >
-                    <Swords size={16} /> Start {activeVariantMeta.name} Match
-                  </button>
-                </div>
+                  {sideTab === 'game' ? (
+                    <div className="cc-panel-body">
+                      <div className="variant-info-banner">
+                        <div className="vib-head">
+                          <strong>{activeVariantMeta.name}</strong>
+                          <span className="vib-era">{activeVariantMeta.era}</span>
+                        </div>
+                        <p className="vib-desc">{activeVariantMeta.description}</p>
+                        <div className="vib-pieces-grid">
+                          {(['k', 'b', 'q', 'n', 'r', 'p'] as const).map((pt) => (
+                            <div key={pt} className="vib-piece-item" title={activeVariantMeta.pieceNames[pt].move}>
+                              <div className="vib-piece-icon">
+                                <ChessPieceSvg type={pt} color="w" pieceSet={pieceSet} />
+                              </div>
+                              <div>
+                                <div className="vib-piece-name">{activeVariantMeta.pieceNames[pt].name}</div>
+                                <div className="vib-piece-move">{activeVariantMeta.pieceNames[pt].move}</div>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+
+                      <div className="cc-moves-box">
+                        {movePairs.length === 0 ? (
+                          <div className="cc-moves-empty">
+                            Make a move on the board, or switch to <strong>Ancient Formats</strong> to pick Chaturanga, Shatranj, Makruk, or Grand Elephant!
+                          </div>
+                        ) : (
+                          <table className="cc-moves-table">
+                            <tbody>
+                              {movePairs.map((pair) => (
+                                <tr key={pair.num}>
+                                  <td className="move-num">{pair.num}.</td>
+                                  <td className="move-cell">{pair.w}</td>
+                                  <td className="move-cell">{pair.b || ''}</td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        )}
+                      </div>
+
+                      <div className="cc-actions-bar">
+                        <button
+                          className="btn-primary"
+                          onClick={() => startNewComputerGame(userColor, difficulty, ancientVariantId)}
+                        >
+                          <RotateCcw size={15} /> New Game
+                        </button>
+                        {!gameOverText && (
+                          <button
+                            className={`btn-ghost ${hintMove ? 'active' : ''}`}
+                            onClick={handleGetHint}
+                            disabled={engineThinking || hintLoading || currentTurn !== userColor}
+                            title="Show best possible move"
+                          >
+                            <Lightbulb size={15} /> {hintLoading ? '...' : 'Hint'}
+                          </button>
+                        )}
+                        <button
+                          className="btn-ghost"
+                          onClick={handleUndo}
+                          disabled={engineThinking || activeMoves.length === 0 || resigned}
+                          title="Undo move"
+                        >
+                          <Undo2 size={15} />
+                        </button>
+                        <button
+                          className="btn-ghost"
+                          onClick={() => setUserColor((c) => (c === 'w' ? 'b' : 'w'))}
+                          title="Flip board"
+                        >
+                          <FlipVertical2 size={15} />
+                        </button>
+                        {!gameOverText && activeMoves.length > 0 && (
+                          <button
+                            className="btn-danger-ghost"
+                            onClick={() => setResigned(true)}
+                            title="Resign"
+                          >
+                            <Flag size={15} />
+                          </button>
+                        )}
+                      </div>
+
+                      {hintMove && !gameOverText && (
+                        <div className="hint-banner">
+                          <Lightbulb size={15} />
+                          <span>
+                            Best move: <strong>{hintMove.san}</strong>
+                          </span>
+                        </div>
+                      )}
+
+                      <button
+                        className="cc-switch-variant-link"
+                        onClick={() => setSideTab('setup')}
+                      >
+                        <span>Switch Ancient Chess Format & Bot Level</span>
+                        <ChevronRight size={15} />
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="cc-panel-body">
+                      <div className="setup-section">
+                        <div className="setup-label">Select Ancient Format</div>
+                        <div className="variant-list">
+                          {ANCIENT_VARIANTS.map((v) => (
+                            <button
+                              key={v.id}
+                              className={`variant-card ${ancientVariantId === v.id ? 'active' : ''}`}
+                              onClick={() => {
+                                const vid = v.id as Exclude<VariantId, 'standard'>;
+                                setAncientVariantId(vid);
+                                setVariantState(createInitialVariantState(vid));
+                                setVariantHistory([]);
+                                setLastMove(null);
+                                setResigned(false);
+                                setHintMove(null);
+                                setPieceSet('royal');
+                              }}
+                            >
+                              <div className="vc-top">
+                                <span className="vc-name">{v.name}</span>
+                                <span className="vc-era" style={{ color: v.badgeColor }}>
+                                  {v.era}
+                                </span>
+                              </div>
+                              <div className="vc-tag">{v.tagline}</div>
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      <div className="setup-section">
+                        <div className="setup-label">Engine Strength</div>
+                        <div className="difficulty-pills">
+                          {DIFFICULTIES.map((d) => (
+                            <button
+                              key={d.id}
+                              className={`diff-pill ${difficulty === d.id ? 'active' : ''}`}
+                              onClick={() => setDifficulty(d.id)}
+                            >
+                              <span>{d.name}</span>
+                              <span style={{ color: d.badgeColor, fontSize: 11 }}>{d.elo}</span>
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      <div className="setup-section">
+                        <div className="setup-label">Play As</div>
+                        <div className="pill-group" style={{ width: '100%' }}>
+                          <button
+                            className={`pill-btn ${userColor === 'w' ? 'active' : ''}`}
+                            style={{ flex: 1 }}
+                            onClick={() => setUserColor('w')}
+                          >
+                            ⬜ White
+                          </button>
+                          <button
+                            className={`pill-btn ${userColor === 'b' ? 'active' : ''}`}
+                            style={{ flex: 1 }}
+                            onClick={() => setUserColor('b')}
+                          >
+                            ⬛ Black
+                          </button>
+                        </div>
+                      </div>
+
+                      <button
+                        className="btn-primary start-game-cta"
+                        onClick={() => startNewComputerGame(userColor, difficulty, ancientVariantId)}
+                      >
+                        <Swords size={16} /> Start {activeVariantMeta.name} Match
+                      </button>
+                    </div>
+                  )}
+                </>
               )}
             </aside>
           </div>
@@ -1066,8 +1582,11 @@ export function App() {
             onPlayOutPosition={(fen, pColor) => {
               thinkingRef.current = false;
               setEngineThinking(false);
-              setVariantId('standard');
               setUserColor(pColor);
+              setTimeControlId('untimed');
+              setClocks({ w: 0, b: 0 });
+              setFlaggedWinner(null);
+              setPlayStarted(true);
               setChess(new Chess(fen));
               setMoves([]);
               setLastMove(null);
