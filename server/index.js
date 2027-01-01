@@ -8,6 +8,8 @@ import {
   getProfile,
   recordMatch,
   updateScenarioProgress,
+  getGameArchive,
+  markLessonCompleted,
   registerUser,
   loginUser,
   getUserByToken,
@@ -89,6 +91,27 @@ app.post('/api/profile/:playerId/scenarios/:scenarioId/solve', (req, res) => {
     res.json(profile);
   } catch (err) {
     res.status(500).json({ error: 'Failed to update scenario' });
+  }
+});
+
+app.get('/api/profile/:playerId/games/:matchId', (req, res) => {
+  try {
+    const archive = getGameArchive(req.params.playerId, req.params.matchId);
+    if (!archive) {
+      return res.status(404).json({ error: 'Archived game not found' });
+    }
+    res.json(archive);
+  } catch (err) {
+    res.status(500).json({ error: 'Failed to load archived game' });
+  }
+});
+
+app.post('/api/profile/:playerId/lessons/:lessonId/complete', (req, res) => {
+  try {
+    const profile = markLessonCompleted(req.params.playerId, req.params.lessonId);
+    res.json(profile);
+  } catch (err) {
+    res.status(500).json({ error: 'Failed to update lesson progress' });
   }
 });
 

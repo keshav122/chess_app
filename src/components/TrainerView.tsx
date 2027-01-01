@@ -10,10 +10,14 @@ import {
   Swords,
   Share2,
   Download,
-  Flame
+  Flame,
+  BookOpen,
+  Compass
 } from 'lucide-react';
 import { ChessBoard, BoardArrow, BoardThemeId } from './ChessBoard';
 import { PieceSetId } from './ChessPieceSvg';
+import { LessonsPanel } from './LessonsPanel';
+import { OpeningExplorerPanel } from './OpeningExplorerPanel';
 import { CATEGORY_LABELS, MistakeCategory, MistakeScenario } from '../engine/gameAnalyzer';
 import { PlayerProfile, recordScenarioAttempt } from '../services/profileService';
 import { STARTER_SCENARIOS } from '../data/curatedScenarios';
@@ -37,6 +41,8 @@ interface TrainerViewProps {
     bestSan: string;
     playedSan: string;
   } | null;
+  initialMode?: 'drills' | 'lessons' | 'explorer';
+  initialMotifFilter?: string | null;
   onOpenImport?: () => void;
 }
 
@@ -46,9 +52,21 @@ export const TrainerView: React.FC<TrainerViewProps> = ({
   pieceSet = 'classic',
   boardTheme = 'green',
   initialCustomScenario,
+  initialMode = 'drills',
+  initialMotifFilter = null,
   onOpenImport
 }) => {
+  const [trainerMode, setTrainerMode] = useState<'drills' | 'lessons' | 'explorer'>(initialMode);
+  const [motifFilter, setMotifFilter] = useState<string | null>(initialMotifFilter);
   const [filterMode, setFilterMode] = useState<'due' | 'all'>('all');
+
+  useEffect(() => {
+    setTrainerMode(initialMode);
+  }, [initialMode]);
+
+  useEffect(() => {
+    setMotifFilter(initialMotifFilter);
+  }, [initialMotifFilter]);
 
   const allScenarios: MistakeScenario[] = useMemo(() => {
     const list = [...profile.scenarios];
@@ -219,7 +237,48 @@ export const TrainerView: React.FC<TrainerViewProps> = ({
   const topWeakness = sortedCategories[0];
 
   return (
-    <div className="trainer-layout">
+    <div className="trainer-shell">
+      <div className="trainer-mode-bar">
+        <button
+          className={`trainer-mode-btn ${trainerMode === 'drills' ? 'active' : ''}`}
+          onClick={() => setTrainerMode('drills')}
+        >
+          <Target size={16} /> Mistake Drills
+        </button>
+        <button
+          className={`trainer-mode-btn ${trainerMode === 'lessons' ? 'active' : ''}`}
+          onClick={() => setTrainerMode('lessons')}
+        >
+          <BookOpen size={16} /> Guided Lessons
+        </button>
+        <button
+          className={`trainer-mode-btn ${trainerMode === 'explorer' ? 'active' : ''}`}
+          onClick={() => setTrainerMode('explorer')}
+        >
+          <Compass size={16} /> Opening Explorer
+        </button>
+        {motifFilter && trainerMode === 'drills' && (
+          <button className="badge-pill" onClick={() => setMotifFilter(null)} title="Clear motif filter">
+            Filter: {motifFilter} ✕
+          </button>
+        )}
+      </div>
+
+      {trainerMode === 'lessons' ? (
+        <LessonsPanel
+          profile={profile}
+          onProfileUpdate={onProfileUpdate}
+          pieceSet={pieceSet}
+          boardTheme={boardTheme}
+        />
+      ) : trainerMode === 'explorer' ? (
+        <OpeningExplorerPanel
+          profile={profile}
+          pieceSet={pieceSet}
+          boardTheme={boardTheme}
+        />
+      ) : (
+        <div className="trainer-layout">
       <div className="trainer-board-col">
         <div className="trainer-header-bar">
           <div>
@@ -438,6 +497,8 @@ export const TrainerView: React.FC<TrainerViewProps> = ({
           </div>
         </div>
       </div>
+    </div>
+      )}
     </div>
   );
 };

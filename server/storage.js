@@ -8,6 +8,7 @@ const DATA_DIR = path.join(__dirname, '..', 'data');
 const PROFILES_FILE = path.join(DATA_DIR, 'profiles.json');
 const USERS_FILE = path.join(DATA_DIR, 'users.json');
 const SESSIONS_FILE = path.join(DATA_DIR, 'sessions.json');
+const GAMES_DIR = path.join(DATA_DIR, 'games');
 
 function ensureFile(filePath, defaultContent) {
   if (!fs.existsSync(DATA_DIR)) {
@@ -160,8 +161,36 @@ function defaultProfile(playerId) {
       positional_drop: 0
     },
     scenarios: [],
-    matches: []
+    matches: [],
+    ratings: {
+      rapid: 800,
+      blitz: 800,
+      ten_min: 800,
+      untimed: 800,
+      computer: 800,
+      multiplayer: 800
+    },
+    botWins: {},
+    completedLessons: []
   };
+}
+
+function readPlayerGames(playerId) {
+  const safeId = String(playerId).replace(/[^a-zA-Z0-9_-]/g, '_');
+  const filePath = path.join(GAMES_DIR, `${safeId}.json`);
+  if (!fs.existsSync(GAMES_DIR)) {
+    fs.mkdirSync(GAMES_DIR, { recursive: true });
+  }
+  return readJson(filePath, {});
+}
+
+function writePlayerGames(playerId, games) {
+  const safeId = String(playerId).replace(/[^a-zA-Z0-9_-]/g, '_');
+  const filePath = path.join(GAMES_DIR, `${safeId}.json`);
+  if (!fs.existsSync(GAMES_DIR)) {
+    fs.mkdirSync(GAMES_DIR, { recursive: true });
+  }
+  writeJson(filePath, games);
 }
 
 export function getProfile(playerId) {
@@ -170,21 +199,49 @@ export function getProfile(playerId) {
     profiles[playerId] = defaultProfile(playerId);
     writeProfiles(profiles);
   }
-  return profiles[playerId];
+  const p = profiles[playerId];
+  if (!p.ratings) p.ratings = defaultProfile(playerId).ratings;
+  if (!p.botWins) p.botWins = {};
+  if (!Array.isArray(p.completedLessons)) p.completedLessons = [];
+  return p;
 }
 
 export function recordMatch(playerId, payload) {
   const profiles = readProfiles();
   const profile = profiles[playerId] || defaultProfile(playerId);
+  if (!profile.ratings) profile.ratings = defaultProfile(playerId).ratings;
+  if (!profile.botWins) profile.botWins = {};
+  if (!Array.isArray(profile.completedLessons)) profile.completedLessons = [];
 
   if (payload.match) {
     profile.matches.unshift({
       ...payload.match,
       date: payload.match.date || new Date().toISOString()
     });
-    if (profile.matches.length > 50) {
-      profile.matches = profile.matches.slice(0, 50);
+    if (profile.matches.length > 150) {
+      profile.matches = profile.matches.slice(0, 150);
     }
+  }
+
+  if (payload.ratingUpdate && payload.ratingUpdate.bucket && typeof payload.ratingUpdate.newRating === 'number') {
+    profile.ratings[payload.ratingUpdate.bucket] = payload.ratingUpdate.newRating;
+  }
+
+  if (payload.botWinDifficulty) {
+    const key = String(payload.botWinDifficulty);
+    profile.botWins[key] = (profile.botWins[key] || 0) + 1;
+  }
+
+  if (payload.gameArchive && payload.match?.id) {
+    const games = readPlayerGames(playerId);
+    games[payload.match.id] = payload.gameArchive;
+    const keys = Object.keys(games);
+    if (keys.length > 60) {
+      for (const oldKey of keys.slice(0, keys.length - 60)) {
+        delete games[oldKey];
+      }
+    }
+    writePlayerGames(playerId, games);
   }
 
   if (Array.isArray(payload.scenarios)) {
@@ -248,6 +305,23 @@ export function updateScenarioProgress(playerId, scenarioId, solved) {
       scenario.nextReviewAt = now.toISOString();
     }
 
+    profiles[playerId] = profile;
+    writeProfiles(profiles);
+  }
+  return profile;
+}
+
+export function getGameArchive(playerId, matchId) {
+  const games = readPlayerGames(playerId);
+  return games[matchId] || null;
+}
+
+export function markLessonCompleted(playerId, lessonId) {
+  const profiles = readProfiles();
+  const profile = profiles[playerId] || defaultProfile(playerId);
+  if (!Array.isArray(profile.completedLessons)) profile.completedLessons = [];
+  if (lessonId && !profile.completedLessons.includes(lessonId)) {
+    profile.completedLessons.push(lessonId);
     profiles[playerId] = profile;
     writeProfiles(profiles);
   }

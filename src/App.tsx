@@ -25,13 +25,15 @@ import {
   Timer,
   Infinity as InfinityIcon,
   MessageSquare,
-  BellOff
+  BellOff,
+  BarChart3
 } from 'lucide-react';
 import { ChessBoard, BoardThemeId, BoardArrow, SquareSelectInfo } from './components/ChessBoard';
 import { PieceSetId, ChessPieceSvg } from './components/ChessPieceSvg';
 import { EvalBar } from './components/EvalBar';
 import { ReviewView } from './components/ReviewView';
 import { TrainerView } from './components/TrainerView';
+import { StatsView } from './components/StatsView';
 import { WorldFinalsView } from './components/WorldFinalsView';
 import { MultiplayerView } from './components/MultiplayerView';
 import { AuthModal } from './components/AuthModal';
@@ -56,11 +58,19 @@ import {
   applyVariantMove
 } from './engine/variants';
 import { getVariantAiMoveAsync } from './engine/variantAiService';
-import { fetchProfile, PlayerProfile, saveMatchResult } from './services/profileService';
+import {
+  fetchProfile,
+  PlayerProfile,
+  saveMatchResult,
+  computeEloUpdate,
+  fetchGameArchive,
+  getPlayerName
+} from './services/profileService';
+import { extractMatchTelemetry, deriveOutcomeFromResult } from './engine/insightsExtractor';
 import { AuthUser, getStoredUser, logoutAccount, verifySession } from './services/authService';
 import { playChessSound } from './utils/sound';
 
-type TabId = 'computer' | 'variants' | 'multiplayer' | 'finals' | 'trainer' | 'review';
+type TabId = 'computer' | 'variants' | 'multiplayer' | 'finals' | 'trainer' | 'stats' | 'review';
 type SidePanelTab = 'game' | 'setup';
 type PlayTimeControlId = 'ten_min' | 'rapid' | 'blitz' | 'untimed';
 
@@ -131,6 +141,8 @@ export function App() {
   const [showImportModal, setShowImportModal] = useState(false);
   const [initialFinal, setInitialFinal] = useState<{ id?: string; ply?: number }>({});
   const [initialRoomCode, setInitialRoomCode] = useState<string>('');
+  const [trainerMode, setTrainerMode] = useState<'drills' | 'lessons' | 'explorer'>('drills');
+  const [trainerMotif, setTrainerMotif] = useState<string | null>(null);
 
   // Auth state
   const [authUser, setAuthUser] = useState<AuthUser | null>(() => getStoredUser());
@@ -206,6 +218,7 @@ export function App() {
     resultText: string;
     userColor: 'w' | 'b' | 'both';
     startFen?: string;
+    initialPly?: number;
     returnTab: TabId;
   } | null>(null);
 
@@ -687,18 +700,59 @@ export function App() {
     const mistakes = userMoves.filter((m) => m.quality === 'mistake').length;
     const blunders = userMoves.filter((m) => m.quality === 'blunder').length;
 
+    const matchId = `match_${Date.now()}`;
+    const outcome = deriveOutcomeFromResult(opts.resultText, opts.userColor);
+    const telemetry = extractMatchTelemetry(result, opts.userColor, opts.resultText, outcome);
+    const tcBucket =
+      opts.returnTab === 'computer'
+        ? timeControlId
+        : opts.returnTab === 'multiplayer'
+        ? 'multiplayer'
+        : 'rapid';
+    const currentRating = profile?.ratings?.[tcBucket] ?? profile?.ratings?.rapid ?? 800;
+    const diffCfg = opts.returnTab === 'computer' ? getDifficulty(difficulty) : null;
+    const oppEloNum = diffCfg ? parseInt(diffCfg.elo.replace(/[^0-9]/g, ''), 10) || 1000 : 1000;
+    const nextRating =
+      opts.userColor === 'both'
+        ? currentRating
+        : computeEloUpdate(currentRating, oppEloNum, outcome);
+
+    const gameArchive = {
+      id: matchId,
+      analysis: result,
+      whiteName: opts.whiteName,
+      blackName: opts.blackName,
+      resultText: opts.resultText,
+      userColor: opts.userColor,
+      startFen: opts.startFen
+    };
+
     const updatedProfile = await saveMatchResult(
       {
-        id: `match_${Date.now()}`,
+        id: matchId,
         mode: opts.returnTab,
         opponent,
         result: opts.resultText,
         accuracy: userAcc,
         mistakes,
         blunders,
-        date: new Date().toISOString()
+        date: new Date().toISOString(),
+        timeControl: tcBucket,
+        userColor: opts.userColor,
+        outcome,
+        playerRatingBefore: currentRating,
+        playerRatingAfter: nextRating,
+        opponentRating: oppEloNum,
+        difficultyId: diffCfg?.id,
+        ...telemetry,
+        hasArchive: true
       },
-      result.scenarios
+      result.scenarios,
+      {
+        ratingUpdate: opts.userColor === 'both' ? undefined : { bucket: tcBucket, newRating: nextRating },
+        botWinDifficulty: opts.returnTab === 'computer' && outcome === 'win' ? difficulty : undefined,
+        gameArchive
+      }
     );
     setProfile(updatedProfile);
     setAnalyzingPct(null);
@@ -710,6 +764,22 @@ export function App() {
       userColor: opts.userColor,
       startFen: opts.startFen,
       returnTab: opts.returnTab
+    });
+    setActiveTab('review');
+  };
+
+  const handleOpenReviewForMatch = async (matchId: string, jumpToPly?: number) => {
+    const archive = await fetchGameArchive(matchId);
+    if (!archive) return;
+    setReviewData({
+      analysis: archive.analysis,
+      whiteName: archive.whiteName,
+      blackName: archive.blackName,
+      resultText: archive.resultText,
+      userColor: archive.userColor,
+      startFen: archive.startFen,
+      initialPly: jumpToPly,
+      returnTab: 'stats'
     });
     setActiveTab('review');
   };
@@ -812,13 +882,24 @@ export function App() {
             </button>
             <button
               className={`rail-link ${activeTab === 'trainer' ? 'active' : ''}`}
-              onClick={() => setActiveTab('trainer')}
+              onClick={() => {
+                setTrainerMode('drills');
+                setTrainerMotif(null);
+                setActiveTab('trainer');
+              }}
             >
               <Target size={18} />
               <span>Trainer</span>
               {totalMistakesTracked > 0 && (
                 <span className="rail-badge">{totalMistakesTracked}</span>
               )}
+            </button>
+            <button
+              className={`rail-link ${activeTab === 'stats' ? 'active' : ''}`}
+              onClick={() => setActiveTab('stats')}
+            >
+              <BarChart3 size={18} />
+              <span>Stats & Insights</span>
             </button>
             <button
               className="rail-link"
@@ -1560,7 +1641,31 @@ export function App() {
             pieceSet={pieceSet}
             boardTheme={boardTheme}
             initialCustomScenario={customScenario}
+            initialMode={trainerMode}
+            initialMotifFilter={trainerMotif}
             onOpenImport={() => setShowImportModal(true)}
+          />
+        )}
+
+        {activeTab === 'stats' && profile && (
+          <StatsView
+            profile={profile}
+            authUser={authUser}
+            playerName={getPlayerName()}
+            pieceSet={pieceSet}
+            boardTheme={boardTheme}
+            onOpenReviewForMatch={handleOpenReviewForMatch}
+            onPracticeMotif={(motif) => {
+              setTrainerMode('drills');
+              setTrainerMotif(motif || null);
+              setActiveTab('trainer');
+            }}
+            onOpenImport={() => setShowImportModal(true)}
+            onOpenLessons={() => {
+              setTrainerMode('lessons');
+              setActiveTab('trainer');
+            }}
+            onPlayComputer={() => setActiveTab('computer')}
           />
         )}
 
@@ -1572,6 +1677,7 @@ export function App() {
             resultText={reviewData.resultText}
             userColor={reviewData.userColor}
             startFen={reviewData.startFen}
+            initialPly={reviewData.initialPly}
             pieceSet={pieceSet}
             boardTheme={boardTheme}
             onBack={() => setActiveTab(reviewData.returnTab)}

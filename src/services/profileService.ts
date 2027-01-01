@@ -1,5 +1,12 @@
-import { MistakeCategory, MistakeScenario } from '../engine/gameAnalyzer';
+import { GameAnalysisResult, MistakeCategory, MistakeScenario } from '../engine/gameAnalyzer';
 import { getStoredUser } from './authService';
+
+export interface BrilliantMoveRecord {
+  ply: number;
+  san: string;
+  fenBefore: string;
+  uci: string;
+}
 
 export interface MatchSummary {
   id: string;
@@ -10,6 +17,61 @@ export interface MatchSummary {
   mistakes: number;
   blunders: number;
   date: string;
+  timeControl?: string;
+  userColor?: 'w' | 'b' | 'both';
+  outcome?: 'win' | 'loss' | 'draw';
+  playerRatingBefore?: number;
+  playerRatingAfter?: number;
+  opponentRating?: number;
+  difficultyId?: string;
+  openingEco?: string;
+  openingName?: string;
+  phaseAccuracy?: {
+    opening: number | null;
+    middlegame: number | null;
+    endgame: number | null;
+  };
+  openingMetrics?: {
+    development: number;
+    castled: boolean;
+    kingSafety: number;
+  };
+  strategyMetrics?: {
+    overall: number;
+    balanced: number | null;
+    advantage: number | null;
+    disadvantage: number | null;
+    pieceActivity: number;
+    centerControl: number;
+    pawnStructure: number;
+  };
+  endgameInfo?: {
+    reached: boolean;
+    type: 'kp' | 'rook' | 'minor' | 'queen' | 'other' | null;
+    entryState: 'better' | 'equal' | 'worse' | null;
+  };
+  timeStats?: {
+    timeAdvantageRate: number | null;
+    lowTimeAccuracy: number | null;
+    fastLoss: boolean;
+    flagged: boolean;
+    swindle: boolean;
+  };
+  tacticsFound?: Record<string, number>;
+  tacticsAllowed?: Record<string, number>;
+  brilliantMoves?: BrilliantMoveRecord[];
+  movesSan?: string[];
+  hasArchive?: boolean;
+}
+
+export interface GameArchivePayload {
+  id: string;
+  analysis: GameAnalysisResult;
+  whiteName: string;
+  blackName: string;
+  resultText: string;
+  userColor: 'w' | 'b' | 'both';
+  startFen?: string;
 }
 
 export interface PlayerProfile {
@@ -17,6 +79,9 @@ export interface PlayerProfile {
   mistakeCounts: Record<MistakeCategory, number>;
   scenarios: MistakeScenario[];
   matches: MatchSummary[];
+  ratings?: Record<string, number>;
+  botWins?: Record<string, number>;
+  completedLessons?: string[];
 }
 
 const PLAYER_ID_KEY = 'shatranj_player_id';
@@ -61,8 +126,29 @@ function emptyProfile(playerId: string): PlayerProfile {
       positional_drop: 0
     },
     scenarios: [],
-    matches: []
+    matches: [],
+    ratings: {
+      rapid: 800,
+      blitz: 800,
+      ten_min: 800,
+      untimed: 800,
+      computer: 800,
+      multiplayer: 800
+    },
+    botWins: {},
+    completedLessons: []
   };
+}
+
+export function computeEloUpdate(
+  playerRating: number,
+  opponentRating: number,
+  outcome: 'win' | 'draw' | 'loss'
+): number {
+  const expected = 1 / (1 + Math.pow(10, (opponentRating - playerRating) / 400));
+  const actual = outcome === 'win' ? 1 : outcome === 'draw' ? 0.5 : 0;
+  const k = 24;
+  return Math.max(100, Math.round(playerRating + k * (actual - expected)));
 }
 
 export async function fetchProfile(): Promise<PlayerProfile> {
@@ -88,14 +174,25 @@ export async function fetchProfile(): Promise<PlayerProfile> {
 
 export async function saveMatchResult(
   match: MatchSummary,
-  scenarios: MistakeScenario[]
+  scenarios: MistakeScenario[],
+  extras?: {
+    ratingUpdate?: { bucket: string; newRating: number };
+    botWinDifficulty?: string;
+    gameArchive?: GameArchivePayload;
+  }
 ): Promise<PlayerProfile> {
   const playerId = getOrCreatePlayerId();
   try {
     const res = await fetch(`/api/profile/${playerId}/match`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ match, scenarios })
+      body: JSON.stringify({
+        match,
+        scenarios,
+        ratingUpdate: extras?.ratingUpdate,
+        botWinDifficulty: extras?.botWinDifficulty,
+        gameArchive: extras?.gameArchive
+      })
     });
     if (res.ok) {
       const data = (await res.json()) as PlayerProfile;
@@ -107,6 +204,19 @@ export async function saveMatchResult(
   }
   const current = await fetchProfile();
   current.matches.unshift(match);
+  if (extras?.ratingUpdate) {
+    current.ratings = { ...(current.ratings || {}), [extras.ratingUpdate.bucket]: extras.ratingUpdate.newRating };
+  }
+  if (extras?.botWinDifficulty) {
+    current.botWins = { ...(current.botWins || {}), [extras.botWinDifficulty]: ((current.botWins || {})[extras.botWinDifficulty] || 0) + 1 };
+  }
+  if (extras?.gameArchive) {
+    try {
+      localStorage.setItem(`shatranj_archive_${match.id}`, JSON.stringify(extras.gameArchive));
+    } catch {
+      // ignore quota errors
+    }
+  }
   for (const sc of scenarios) {
     if (sc.category && current.mistakeCounts[sc.category] !== undefined) {
       current.mistakeCounts[sc.category] += 1;
@@ -160,6 +270,48 @@ export async function recordScenarioAttempt(
       scenario.easeFactor = Math.max(1.3, Math.round((prevEase - 0.2) * 100) / 100);
       scenario.nextReviewAt = now.toISOString();
     }
+    localStorage.setItem(PROFILE_CACHE_KEY, JSON.stringify(current));
+  }
+  return current;
+}
+
+export async function fetchGameArchive(matchId: string): Promise<GameArchivePayload | null> {
+  const playerId = getOrCreatePlayerId();
+  try {
+    const res = await fetch(`/api/profile/${playerId}/games/${encodeURIComponent(matchId)}`);
+    if (res.ok) {
+      return (await res.json()) as GameArchivePayload;
+    }
+  } catch {
+    // ignore
+  }
+  try {
+    const cached = localStorage.getItem(`shatranj_archive_${matchId}`);
+    if (cached) return JSON.parse(cached) as GameArchivePayload;
+  } catch {
+    // ignore
+  }
+  return null;
+}
+
+export async function completeLesson(lessonId: string): Promise<PlayerProfile> {
+  const playerId = getOrCreatePlayerId();
+  try {
+    const res = await fetch(`/api/profile/${playerId}/lessons/${encodeURIComponent(lessonId)}/complete`, {
+      method: 'POST'
+    });
+    if (res.ok) {
+      const data = (await res.json()) as PlayerProfile;
+      localStorage.setItem(PROFILE_CACHE_KEY, JSON.stringify(data));
+      return data;
+    }
+  } catch {
+    // ignore
+  }
+  const current = await fetchProfile();
+  const list = current.completedLessons || [];
+  if (!list.includes(lessonId)) {
+    current.completedLessons = [...list, lessonId];
     localStorage.setItem(PROFILE_CACHE_KEY, JSON.stringify(current));
   }
   return current;

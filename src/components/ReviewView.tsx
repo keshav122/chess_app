@@ -40,6 +40,7 @@ interface ReviewViewProps {
   resultText: string;
   userColor: 'w' | 'b' | 'both';
   startFen?: string;
+  initialPly?: number;
   pieceSet?: PieceSetId;
   boardTheme?: BoardThemeId;
   onBack: () => void;
@@ -63,13 +64,18 @@ export const ReviewView: React.FC<ReviewViewProps> = ({
   resultText,
   userColor,
   startFen,
+  initialPly,
   pieceSet = 'classic',
   boardTheme = 'green',
   onBack,
   onPracticeScenario,
   onPlayOutPosition
 }) => {
-  const [plyIndex, setPlyIndex] = useState<number>(analysis.moves.length); // 0..moves.length
+  const [plyIndex, setPlyIndex] = useState<number>(
+    typeof initialPly === 'number'
+      ? Math.max(0, Math.min(analysis.moves.length, initialPly))
+      : analysis.moves.length
+  ); // 0..moves.length
   const [orientation, setOrientation] = useState<'w' | 'b'>(userColor === 'b' ? 'b' : 'w');
   const [selectedAltUci, setSelectedAltUci] = useState<string | null>(null);
   const [copiedChallenge, setCopiedChallenge] = useState(false);
